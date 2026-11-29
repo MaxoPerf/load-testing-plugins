@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "maxoperf-locust-llm"
+version = "0.1.0"
+description = "Load-test LLM streaming APIs (OpenAI-compatible, Anthropic) from Locust: time to first token, token rates"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = ["locust>=2.38", "requests", "urllib3>=2.2"]
+
+[project.optional-dependencies]
+test = ["pytest", "pytest-cov"]
+
+[project.urls]
+Source = "https://github.com/MaxoPerf/load-testing-plugins/tree/main/locust/llm"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.coverage.run]
+source = ["maxoperf_locust_llm"]
+concurrency = ["gevent", "thread"]

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OAuth2 token file",
+  "$comment": "Schema version 1.0.0. Additive changes only; readers tolerate unknown keys and higher minor versions.",
+  "type": "object",
+  "required": ["schemaVersion", "accessToken", "tokenType"],
+  "properties": {
+    "schemaVersion": { "type": "string", "pattern": "^1\\.[0-9]+\\.[0-9]+$" },
+    "accessToken": { "type": "string", "minLength": 1 },
+    "tokenType": { "type": "string", "minLength": 1 },
+    "refreshToken": { "type": "string" },
+    "expiresAtMs": { "type": "integer" },
+    "refreshAtMs": { "type": "integer" },
+    "scope": { "type": "string" },
+    "idToken": { "type": "string" }
+  }
+}

@@ -1,0 +1,11 @@
+MaxoPerf gRPC for Gatling
+Copyright MaxoPerf
+
+This module contains code derived from the following Apache-2.0 projects:
+
+- gatling-grpc by phiSgr
+  https://github.com/phiSgr/gatling-grpc
+- gatling-ext by phiSgr
+  https://github.com/phiSgr/gatling-ext
+- grpc-java, Copyright The gRPC Authors (ClientCalls.scala adapts io.grpc.stub.ClientCalls)
+  https://github.com/grpc/grpc-java

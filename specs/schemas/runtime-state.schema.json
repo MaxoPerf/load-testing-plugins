@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Live control state file (runtime.json)",
+  "$comment": "Schema version 1.0.0. Additive changes only; readers tolerate unknown keys.",
+  "type": "object",
+  "required": ["revision", "updatedAtUnixMs", "properties", "virtualUsers", "throughputRps", "paused", "files"],
+  "properties": {
+    "revision": { "type": "integer", "minimum": 0 },
+    "updatedAtUnixMs": { "type": ["integer", "null"] },
+    "properties": { "type": "object", "additionalProperties": { "type": "string" } },
+    "virtualUsers": { "type": ["integer", "null"], "minimum": 0 },
+    "throughputRps": { "type": ["number", "null"], "minimum": 0 },
+    "paused": { "type": "boolean" },
+    "files": { "type": "array", "items": { "type": "string" } }
+  }
+}

@@ -1,0 +1,12 @@
+syntax = "proto3";
+package testkit;
+option java_multiple_files = true;
+option java_package = "com.maxoperf.testkit";
+message EchoRequest { string message = 1; int32 count = 2; int32 delay_ms = 3; int32 fail_code = 4; }
+message EchoReply { string message = 1; int32 index = 2; string auth = 3; }
+service Echo {
+  rpc Unary(EchoRequest) returns (EchoReply);
+  rpc ServerStream(EchoRequest) returns (stream EchoReply);
+  rpc ClientStream(stream EchoRequest) returns (EchoReply);
+  rpc BidiStream(stream EchoRequest) returns (stream EchoReply);
+}

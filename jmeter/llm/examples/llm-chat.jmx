@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  One streaming chat call and its TTFT row. Run headless:
+    jmeter -n -t llm-chat.jmx -l results.jtl -q secrets.properties
+  secrets.properties holds llm.apiKey=... (do not pass the key with -J: JMeter logs -J values).
+  Without it no key is sent (note the comma in __P: without a default JMeter would send "1").
+  Other properties: -Jllm.baseUrl=... -Jllm.model=...
+-->
+<jmeterTestPlan version="1.2" properties="5.0" jmeter="5.5">
+  <hashTree>
+    <TestPlan guiclass="TestPlanGui" testclass="TestPlan" testname="LLM chat" enabled="true"/>
+    <hashTree>
+      <ThreadGroup guiclass="ThreadGroupGui" testclass="ThreadGroup" testname="users" enabled="true">
+        <stringProp name="ThreadGroup.on_sample_error">continue</stringProp>
+        <elementProp name="ThreadGroup.main_controller" elementType="LoopController" guiclass="LoopControlPanel" testclass="LoopController" testname="loop" enabled="true">
+          <boolProp name="LoopController.continue_forever">false</boolProp>
+          <stringProp name="LoopController.loops">1</stringProp>
+        </elementProp>
+        <stringProp name="ThreadGroup.num_threads">1</stringProp>
+        <stringProp name="ThreadGroup.ramp_time">0</stringProp>
+      </ThreadGroup>
+      <hashTree>
+        <com.maxoperf.jmeter.llm.LlmStreamingSampler guiclass="TestBeanGUI" testclass="com.maxoperf.jmeter.llm.LlmStreamingSampler" testname="chat" enabled="true">
+          <stringProp name="provider">openai</stringProp>
+          <stringProp name="baseUrl">${__P(llm.baseUrl,https://api.openai.com/v1)}</stringProp>
+          <stringProp name="apiKey">${__P(llm.apiKey,)}</stringProp>
+          <stringProp name="model">${__P(llm.model,mock-ok)}</stringProp>
+          <stringProp name="messages">[{"role":"user","content":"Say hello"}]</stringProp>
+          <boolProp name="includeUsage">true</boolProp>
+        </com.maxoperf.jmeter.llm.LlmStreamingSampler>
+        <hashTree/>
+        <com.maxoperf.jmeter.llm.LlmTtftResultSampler guiclass="TestBeanGUI" testclass="com.maxoperf.jmeter.llm.LlmTtftResultSampler" testname="ttft" enabled="true"/>
+        <hashTree/>
+      </hashTree>
+    </hashTree>
+  </hashTree>
+</jmeterTestPlan>

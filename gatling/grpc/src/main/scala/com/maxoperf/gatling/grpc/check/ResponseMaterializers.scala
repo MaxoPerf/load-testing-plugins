@@ -1,0 +1,22 @@
+// Derived from phiSgr/gatling-grpc (Apache-2.0), modified by MaxoPerf.
+package com.maxoperf.gatling.grpc.check
+
+import com.maxoperf.gatling.grpc.ext.ResponseExtract
+import io.gatling.core.check._
+
+private[gatling] object ResponseMaterializers {
+
+  def materializer[Res]: CheckMaterializer[ResponseExtract, GrpcCheck[Res], GrpcResponse[Res], Res] =
+    new CheckMaterializer[ResponseExtract, GrpcCheck[Res], GrpcResponse[Res], Res](
+      specializer = GrpcCheck(_, GrpcCheck.Value)
+    ) {
+      override protected def preparer: Preparer[GrpcResponse[Res], Res] = _.validation
+    }
+
+  def streamMaterializer[Res]: CheckMaterializer[ResponseExtract, StreamCheck[Res], Res, Res] =
+    new CheckMaterializer[ResponseExtract, StreamCheck[Res], Res, Res](
+      specializer = StreamCheck(_, GrpcCheck.Value)
+    ) {
+      override protected def preparer: Preparer[Res, Res] = identityPreparer
+    }
+}

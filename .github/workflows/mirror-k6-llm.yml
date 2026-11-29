@@ -1,0 +1,43 @@
+name: mirror-k6-llm
+
+# The k6 extension registry needs the Go module at the root of its own repository. A tag
+# k6-llm-v<semver> here publishes k6/llm there as tag v<semver>. Needs secret K6_MIRROR_DEPLOY_KEY
+# (an SSH deploy key with write access to the mirror); without it the job only runs the tests.
+on:
+  push:
+    tags:
+      - 'k6-llm-v*'
+
+permissions:
+  contents: read
+
+# One run per tag. A shared group would cancel all but one waiting release; runs for different tags
+# that meet on the mirror's main are handled by the retry in mirror-push.sh.
+concurrency:
+  group: mirror-k6-llm-${{ github.ref }}
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/test.sh k6/llm
+      - name: Push to the mirror repository
+        env:
+          DEPLOY_KEY: ${{ secrets.K6_MIRROR_DEPLOY_KEY }}
+        run: |
+          if [ -z "$DEPLOY_KEY" ]; then
+            echo "skipped: no credential"
+            exit 0
+          fi
+          umask 077
+          printf '%s\n' "$DEPLOY_KEY" >"$RUNNER_TEMP/key"
+          # GitHub publishes its host keys here; do not trust whatever answers first.
+          curl -fsS https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com \(.)"' >"$RUNNER_TEMP/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts"
+          git clone git@github.com:MaxoPerf/xk6-maxoperf-llm.git "$RUNNER_TEMP/mirror"
+          k6/llm/mirror.sh "$RUNNER_TEMP/mirror"
+          git -C "$RUNNER_TEMP/mirror" config user.name 'github-actions[bot]'
+          git -C "$RUNNER_TEMP/mirror" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          k6/llm/mirror-push.sh "$RUNNER_TEMP/mirror" "v${GITHUB_REF_NAME#k6-llm-v}"

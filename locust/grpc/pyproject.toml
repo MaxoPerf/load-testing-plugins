@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "maxoperf-locust-grpc"
+version = "0.1.0"
+description = "Load-test gRPC services from Locust: all four call types with your generated stubs, one sample per call"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = ["locust>=2.38", "grpcio>=1.60"]
+
+[project.optional-dependencies]
+test = ["pytest", "pytest-cov", "grpcio-tools"]
+
+[project.urls]
+Source = "https://github.com/MaxoPerf/load-testing-plugins/tree/main/locust/grpc"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.coverage.run]
+source = ["maxoperf_locust_grpc"]
+concurrency = ["gevent", "thread"]

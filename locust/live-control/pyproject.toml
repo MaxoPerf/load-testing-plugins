@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "maxoperf-locust-live-control"
+version = "0.1.0"
+description = "Change users, pause and properties of a running Locust test"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "MaxoPerf" }]
+dependencies = ["locust>=2.38"]
+
+[project.optional-dependencies]
+test = ["pytest", "pytest-cov", "jsonschema", "pyyaml"]
+
+[project.urls]
+Homepage = "https://www.maxoperf.com"
+Source = "https://github.com/MaxoPerf/load-testing-plugins"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.coverage.run]
+source = ["maxoperf_locust_live_control"]
+# Without "gevent" the lines run inside greenlets are not measured.
+concurrency = ["gevent", "thread"]

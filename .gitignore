@@ -1,0 +1,16 @@
+target/
+build/
+dist/
+out/
+node_modules/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.coverage*
+coverage/
+*.class
+*.jar
+.idea/
+.vscode/
+.DS_Store

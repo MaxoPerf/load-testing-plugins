@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>com.maxoperf</groupId>
+    <artifactId>maxoperf-plugins-parent</artifactId>
+    <version>0.1.0</version>
+    <relativePath>../../pom.xml</relativePath>
+  </parent>
+
+  <artifactId>maxoperf-gatling-live-control</artifactId>
+  <name>MaxoPerf live control for Gatling</name>
+  <description>Change virtual users, request rate, pause and properties of a running Gatling simulation.</description>
+
+  <properties>
+    <!-- Test only: the jar itself has no dependencies. -->
+    <gatling.version>3.9.5</gatling.version>
+    <!-- Fixed timestamp: the same sources give the same jar, so it can be pinned by checksum. -->
+    <project.build.outputTimestamp>2026-01-01T00:00:00Z</project.build.outputTimestamp>
+  </properties>
+
+  <dependencies>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>io.gatling</groupId>
+      <artifactId>gatling-app</artifactId>
+      <version>${gatling.version}</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.gatling</groupId>
+      <artifactId>gatling-http-java</artifactId>
+      <version>${gatling.version}</version>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <resources>
+      <resource>
+        <directory>../..</directory>
+        <targetPath>META-INF</targetPath>
+        <includes>
+          <include>LICENSE</include>
+          <include>NOTICE</include>
+        </includes>
+      </resource>
+    </resources>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>default-test</id>
+            <configuration>
+              <excludedGroups>supervisorEnv</excludedGroups>
+            </configuration>
+          </execution>
+          <!-- Java cannot set its own environment, so the start-time env branch needs its own JVM. -->
+          <execution>
+            <id>supervisor-env</id>
+            <goals>
+              <goal>test</goal>
+            </goals>
+            <configuration>
+              <groups>supervisorEnv</groups>
+              <environmentVariables>
+                <MAXOPERF_START_VUS>200</MAXOPERF_START_VUS>
+                <MAXOPERF_START_THROUGHPUT_RPS>50</MAXOPERF_START_THROUGHPUT_RPS>
+              </environmentVariables>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
+</project>

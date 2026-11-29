@@ -1,0 +1,41 @@
+{
+  "name": "maxoperf-k6-oauth2",
+  "version": "0.1.0",
+  "description": "OAuth2 tokens for k6 scripts: get, cache and refresh, with a PKCE login CLI",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./index.js": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "types": "./index.d.ts",
+  "bin": {
+    "maxoperf-k6-oauth2-login": "bin/login.mjs"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "bin/",
+    "examples/",
+    "NOTICE"
+  ],
+  "engines": {
+    "node": ">=18.3"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MaxoPerf/load-testing-plugins.git",
+    "directory": "k6/oauth2"
+  },
+  "homepage": "https://github.com/MaxoPerf/load-testing-plugins/tree/main/k6/oauth2",
+  "keywords": [
+    "k6",
+    "oauth2",
+    "pkce",
+    "load-testing"
+  ]
+}

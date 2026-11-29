@@ -1,0 +1,7 @@
+# Only the testkit image is built from the repository root.
+*
+!testkit
+!specs/echo.proto
+**/__pycache__
+**/*.egg-info
+**/build

@@ -1,0 +1,3 @@
+com.maxoperf.jmeter.oauth2.functions.TokenFunction
+com.maxoperf.jmeter.oauth2.functions.AuthUrlFunction
+com.maxoperf.jmeter.oauth2.functions.ExchangeFunction

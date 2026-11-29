@@ -1,0 +1,55 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  testkit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install './testkit[test]'
+      - run: pytest -q
+        working-directory: testkit
+      - run: scripts/build-testkit.sh
+
+  check-public:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: scripts/check-public.sh
+      - run: scripts/tests/run.sh
+
+  plugin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        dir:
+          - locust/live-control
+          - gatling/live-control
+          - locust/llm
+          - k6/llm
+          - jmeter/llm
+          - gatling/llm
+          - jmeter/oauth2
+          - k6/oauth2
+          - locust/grpc
+          - gatling/grpc
+    name: ${{ matrix.dir }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/test.sh "$PLUGIN_DIR"
+        env:
+          PLUGIN_DIR: ${{ matrix.dir }}

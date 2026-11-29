@@ -1,0 +1,310 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Used by JmxIT. Select thread groups with -J<name>.threads=1; -Jbase=<mock server URL>. -->
+<jmeterTestPlan version="1.2" properties="5.0" jmeter="5.5">
+  <hashTree>
+    <TestPlan guiclass="TestPlanGui" testclass="TestPlan" testname="LLM matrix" enabled="true"/>
+    <hashTree>
+      <ThreadGroup guiclass="ThreadGroupGui" testclass="ThreadGroup" testname="matrix" enabled="true">
+        <stringProp name="ThreadGroup.on_sample_error">continue</stringProp>
+        <elementProp name="ThreadGroup.main_controller" elementType="LoopController" guiclass="LoopControlPanel" testclass="LoopController" testname="loop" enabled="true">
+          <boolProp name="LoopController.continue_forever">false</boolProp>
+          <stringProp name="LoopController.loops">1</stringProp>
+        </elementProp>
+        <stringProp name="ThreadGroup.num_threads">${__P(matrix.threads,0)}</stringProp>
+        <stringProp name="ThreadGroup.ramp_time">0</stringProp>
+      </ThreadGroup>
+      <hashTree>
+        <com.maxoperf.jmeter.llm.LlmStreamingSampler guiclass="TestBeanGUI" testclass="com.maxoperf.jmeter.llm.LlmStreamingSampler" testname="openai-ok" enabled="true">
+          <stringProp name="provider">openai</stringProp>
+          <stringProp name="baseUrl">${__P(base)}/openai/v1</stringProp>
+          <stringProp name="apiKey">${__P(llm.apiKey)}</stringProp>
+          <stringProp name="model">mock-ok</stringProp>
+          <stringProp name="messages">[{"role":"user","content":"Say hello"}]</stringProp>
+          <boolProp name="includeUsage">true</boolProp>
+        </com.maxoperf.jmeter.llm.LlmStreamingSampler>
+        <hashTree>
+          <JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="variables" enabled="true">
+            <stringProp name="scriptLanguage">groovy</stringProp>
+            <stringProp name="parameters">ok</stringProp>
+            <stringProp name="filename"></stringProp>
+            <stringProp name="cacheKey">true</stringProp>
+            <stringProp name="script">def names = ['llm_ttft_ms', 'llm_input_tokens', 'llm_output_tokens', 'llm_inter_token_latency_ms', 'llm_output_tokens_per_second']
+def problems = []
+if (Parameters == 'ok') {
+    names.each { if (vars.get(it) == null) problems &lt;&lt; "missing ${it}" }
+    if (vars.get('llm_input_tokens') != '7' || vars.get('llm_output_tokens') != '5') problems &lt;&lt; 'wrong tokens'
+    if (vars.get('llm_ttft_ms') != prev.getLatency().toString()) problems &lt;&lt; 'wrong ttft'
+} else {
+    names.each { if (vars.get(it) != null) problems &lt;&lt; "stale ${it}" }
+}
+if (problems) {
+    AssertionResult.setFailure(true)
+    AssertionResult.setFailureMessage(problems.join(', '))
+}</stringProp>
+          </JSR223Assertion>
+          <hashTree>
+          </hashTree>
+        </hashTree>
+        <com.maxoperf.jmeter.llm.LlmTtftResultSampler guiclass="TestBeanGUI" testclass="com.maxoperf.jmeter.llm.LlmTtftResultSampler" testname="ttft" enabled="true"/>
+        <hashTree>
+        </hashTree>
+        <com.maxoperf.jmeter.llm.LlmTtftResultSampler guiclass="TestBeanGUI" testclass="com.maxoperf.jmeter.llm.LlmTtftResultSampler" testname="ttft" enabled="true"/>
+        <hashTree>
+        </hashTree>
+        <com.maxoperf.jmeter.llm.LlmStreamingSampler guiclass="TestBeanGUI" testclass="com.maxoperf.jmeter.llm.LlmStreamingSampler" testname="openai-no-tokens" enabled="true">
+          <stringProp name="provider">openai</stringProp>
+          <stringProp name="baseUrl">${__P(base)}/openai/v1</stringProp>
+          <stringProp name="apiKey">${__P(llm.apiKey)}</stringProp>
+          <stringProp name="model">mock-no-tokens</stringProp>
+          <stringProp name="messages">[{"role":"user","content":"Say hello"}]</stringProp>
+          <boolProp name="includeUsage">true</boolProp>
+        </com.maxoperf.jmeter.llm.LlmStreamingSampler>
+        <hashTree>
+          <JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="variables" enabled="true">
+            <stringProp name="scriptLanguage">groovy</stringProp>
+            <stringProp name="parameters">none</stringProp>
+            <stringProp name="filename"></stringProp>
+            <stringProp name="cacheKey">true</stringProp>
+            <stringProp name="script">def names = ['llm_ttft_ms', 'llm_input_tokens', 'llm_output_tokens', 'llm_inter_token_latency_ms', 'llm_output_tokens_per_second']
+def problems = []
+if (Parameters == 'ok') {
+    names.each { if (vars.get(it) == null) problems &lt;&lt; "missing ${it}" }
+    if (vars.get('llm_input_tokens') != '7' || vars.get('llm_output_tokens') != '5') problems &lt;&lt; 'wrong tokens'
+    if (vars.get('llm_ttft_ms') != prev.getLatency().toString()) problems &lt;&lt; 'wrong ttft'
+} else {
+    names.each { if (vars.get(it) != null) problems &lt;&lt; "stale ${it}" }
+}
+if (problems) {
+    AssertionResult.setFailure(true)
+    AssertionResult.setFailureMessage(problems.join(', '))
+}</stringProp>
+          </JSR223Assertion>
+          <hashTree>
+          </hashTree>
+        </hashTree>
+        <com.maxoperf.jmeter.llm.LlmTtftResultSampler guiclass="TestBeanGUI" testclass="com.maxoperf.jmeter.llm.LlmTtftResultSampler" testname="ttft" enabled="true"/>
+        <hashTree>
+        </hashTree>
+        <com.maxoperf.jmeter.llm.LlmStreamingSampler guiclass="TestBeanGUI" testclass="com.maxoperf.jmeter.llm.LlmStreamingSampler" testname="openai-500" enabled="true">
+          <stringProp name="provider">openai</stringProp>
+          <stringProp name="baseUrl">${__P(base)}/openai/v1</stringProp>
+          <stringProp name="apiKey">${__P(llm.apiKey)}</stringProp>
+          <stringProp name="model">mock-http-500</stringProp>
+          <stringProp name="messages">[{"role":"user","content":"Say hello"}]</stringProp>
+          <boolProp name="includeUsage">true</boolProp>
+        </com.maxoperf.jmeter.llm.LlmStreamingSampler>
+        <hashTree>
+          <JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="variables" enabled="true">
+            <stringProp name="scriptLanguage">groovy</stringProp>
+            <stringProp name="parameters">none</stringProp>
+            <stringProp name="filename"></stringProp>
+            <stringProp name="cacheKey">true</stringProp>
+            <stringProp name="script">def names = ['llm_ttft_ms', 'llm_input_tokens', 'llm_output_tokens', 'llm_inter_token_latency_ms', 'llm_output_tokens_per_second']
+def problems = []
+if (Parameters == 'ok') {
+    names.each { if (vars.get(it) == null) problems &lt;&lt; "missing ${it}" }
+    if (vars.get('llm_input_tokens') != '7' || vars.get('llm_output_tokens') != '5') problems &lt;&lt; 'wrong tokens'
+    if (vars.get('llm_ttft_ms') != prev.getLatency().toString()) problems &lt;&lt; 'wrong ttft'
+} else {
+    names.each { if (vars.get(it) != null) problems &lt;&lt; "stale ${it}" }
+}
+if (problems) {
+    AssertionResult.setFailure(true)
+    AssertionResult.setFailureMessage(problems.join(', '))
+}</stringProp>
+          </JSR223Assertion>
+          <hashTree>
+          </hashTree>
+        </hashTree>
+        <com.maxoperf.jmeter.llm.LlmTtftResultSampler guiclass="TestBeanGUI" testclass="com.maxoperf.jmeter.llm.LlmTtftResultSampler" testname="ttft" enabled="true"/>
+        <hashTree>
+        </hashTree>
+        <com.maxoperf.jmeter.llm.LlmStreamingSampler guiclass="TestBeanGUI" testclass="com.maxoperf.jmeter.llm.LlmStreamingSampler" testname="anthropic-ok" enabled="true">
+          <stringProp name="provider">anthropic</stringProp>
+          <stringProp name="baseUrl">${__P(base)}/anthropic</stringProp>
+          <stringProp name="apiKey">${__P(llm.apiKey)}</stringProp>
+          <stringProp name="model">mock-ok</stringProp>
+          <stringProp name="messages">[{"role":"user","content":"Say hello"}]</stringProp>
+          <boolProp name="includeUsage">true</boolProp>
+        </com.maxoperf.jmeter.llm.LlmStreamingSampler>
+        <hashTree>
+          <JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="variables" enabled="true">
+            <stringProp name="scriptLanguage">groovy</stringProp>
+            <stringProp name="parameters">ok</stringProp>
+            <stringProp name="filename"></stringProp>
+            <stringProp name="cacheKey">true</stringProp>
+            <stringProp name="script">def names = ['llm_ttft_ms', 'llm_input_tokens', 'llm_output_tokens', 'llm_inter_token_latency_ms', 'llm_output_tokens_per_second']
+def problems = []
+if (Parameters == 'ok') {
+    names.each { if (vars.get(it) == null) problems &lt;&lt; "missing ${it}" }
+    if (vars.get('llm_input_tokens') != '7' || vars.get('llm_output_tokens') != '5') problems &lt;&lt; 'wrong tokens'
+    if (vars.get('llm_ttft_ms') != prev.getLatency().toString()) problems &lt;&lt; 'wrong ttft'
+} else {
+    names.each { if (vars.get(it) != null) problems &lt;&lt; "stale ${it}" }
+}
+if (problems) {
+    AssertionResult.setFailure(true)
+    AssertionResult.setFailureMessage(problems.join(', '))
+}</stringProp>
+          </JSR223Assertion>
+          <hashTree>
+          </hashTree>
+        </hashTree>
+        <com.maxoperf.jmeter.llm.LlmTtftResultSampler guiclass="TestBeanGUI" testclass="com.maxoperf.jmeter.llm.LlmTtftResultSampler" testname="ttft" enabled="true"/>
+        <hashTree>
+        </hashTree>
+        <com.maxoperf.jmeter.llm.LlmTtftResultSampler guiclass="TestBeanGUI" testclass="com.maxoperf.jmeter.llm.LlmTtftResultSampler" testname="ttft" enabled="true"/>
+        <hashTree>
+        </hashTree>
+        <com.maxoperf.jmeter.llm.LlmStreamingSampler guiclass="TestBeanGUI" testclass="com.maxoperf.jmeter.llm.LlmStreamingSampler" testname="anthropic-no-tokens" enabled="true">
+          <stringProp name="provider">anthropic</stringProp>
+          <stringProp name="baseUrl">${__P(base)}/anthropic</stringProp>
+          <stringProp name="apiKey">${__P(llm.apiKey)}</stringProp>
+          <stringProp name="model">mock-no-tokens</stringProp>
+          <stringProp name="messages">[{"role":"user","content":"Say hello"}]</stringProp>
+          <boolProp name="includeUsage">true</boolProp>
+        </com.maxoperf.jmeter.llm.LlmStreamingSampler>
+        <hashTree>
+          <JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="variables" enabled="true">
+            <stringProp name="scriptLanguage">groovy</stringProp>
+            <stringProp name="parameters">none</stringProp>
+            <stringProp name="filename"></stringProp>
+            <stringProp name="cacheKey">true</stringProp>
+            <stringProp name="script">def names = ['llm_ttft_ms', 'llm_input_tokens', 'llm_output_tokens', 'llm_inter_token_latency_ms', 'llm_output_tokens_per_second']
+def problems = []
+if (Parameters == 'ok') {
+    names.each { if (vars.get(it) == null) problems &lt;&lt; "missing ${it}" }
+    if (vars.get('llm_input_tokens') != '7' || vars.get('llm_output_tokens') != '5') problems &lt;&lt; 'wrong tokens'
+    if (vars.get('llm_ttft_ms') != prev.getLatency().toString()) problems &lt;&lt; 'wrong ttft'
+} else {
+    names.each { if (vars.get(it) != null) problems &lt;&lt; "stale ${it}" }
+}
+if (problems) {
+    AssertionResult.setFailure(true)
+    AssertionResult.setFailureMessage(problems.join(', '))
+}</stringProp>
+          </JSR223Assertion>
+          <hashTree>
+          </hashTree>
+        </hashTree>
+        <com.maxoperf.jmeter.llm.LlmTtftResultSampler guiclass="TestBeanGUI" testclass="com.maxoperf.jmeter.llm.LlmTtftResultSampler" testname="ttft" enabled="true"/>
+        <hashTree>
+        </hashTree>
+        <com.maxoperf.jmeter.llm.LlmStreamingSampler guiclass="TestBeanGUI" testclass="com.maxoperf.jmeter.llm.LlmStreamingSampler" testname="anthropic-500" enabled="true">
+          <stringProp name="provider">anthropic</stringProp>
+          <stringProp name="baseUrl">${__P(base)}/anthropic</stringProp>
+          <stringProp name="apiKey">${__P(llm.apiKey)}</stringProp>
+          <stringProp name="model">mock-http-500</stringProp>
+          <stringProp name="messages">[{"role":"user","content":"Say hello"}]</stringProp>
+          <boolProp name="includeUsage">true</boolProp>
+        </com.maxoperf.jmeter.llm.LlmStreamingSampler>
+        <hashTree>
+          <JSR223Assertion guiclass="TestBeanGUI" testclass="JSR223Assertion" testname="variables" enabled="true">
+            <stringProp name="scriptLanguage">groovy</stringProp>
+            <stringProp name="parameters">none</stringProp>
+            <stringProp name="filename"></stringProp>
+            <stringProp name="cacheKey">true</stringProp>
+            <stringProp name="script">def names = ['llm_ttft_ms', 'llm_input_tokens', 'llm_output_tokens', 'llm_inter_token_latency_ms', 'llm_output_tokens_per_second']
+def problems = []
+if (Parameters == 'ok') {
+    names.each { if (vars.get(it) == null) problems &lt;&lt; "missing ${it}" }
+    if (vars.get('llm_input_tokens') != '7' || vars.get('llm_output_tokens') != '5') problems &lt;&lt; 'wrong tokens'
+    if (vars.get('llm_ttft_ms') != prev.getLatency().toString()) problems &lt;&lt; 'wrong ttft'
+} else {
+    names.each { if (vars.get(it) != null) problems &lt;&lt; "stale ${it}" }
+}
+if (problems) {
+    AssertionResult.setFailure(true)
+    AssertionResult.setFailureMessage(problems.join(', '))
+}</stringProp>
+          </JSR223Assertion>
+          <hashTree>
+          </hashTree>
+        </hashTree>
+        <com.maxoperf.jmeter.llm.LlmTtftResultSampler guiclass="TestBeanGUI" testclass="com.maxoperf.jmeter.llm.LlmTtftResultSampler" testname="ttft" enabled="true"/>
+        <hashTree>
+        </hashTree>
+      </hashTree>
+      <ThreadGroup guiclass="ThreadGroupGui" testclass="ThreadGroup" testname="control" enabled="true">
+        <stringProp name="ThreadGroup.on_sample_error">continue</stringProp>
+        <elementProp name="ThreadGroup.main_controller" elementType="LoopController" guiclass="LoopControlPanel" testclass="LoopController" testname="loop" enabled="true">
+          <boolProp name="LoopController.continue_forever">false</boolProp>
+          <stringProp name="LoopController.loops">1</stringProp>
+        </elementProp>
+        <stringProp name="ThreadGroup.num_threads">${__P(control.threads,0)}</stringProp>
+        <stringProp name="ThreadGroup.ramp_time">0</stringProp>
+      </ThreadGroup>
+      <hashTree>
+        <com.maxoperf.jmeter.llm.LlmStreamingSampler guiclass="TestBeanGUI" testclass="com.maxoperf.jmeter.llm.LlmStreamingSampler" testname="control-ok" enabled="true">
+          <stringProp name="provider">openai</stringProp>
+          <stringProp name="baseUrl">${__P(base)}/openai/v1</stringProp>
+          <stringProp name="apiKey">${__P(llm.apiKey)}</stringProp>
+          <stringProp name="model">mock-ok</stringProp>
+          <stringProp name="messages">[{"role":"user","content":"Say hello"}]</stringProp>
+          <boolProp name="includeUsage">true</boolProp>
+        </com.maxoperf.jmeter.llm.LlmStreamingSampler>
+        <hashTree>
+        </hashTree>
+        <DebugSampler guiclass="TestBeanGUI" testclass="DebugSampler" testname="between" enabled="true"/>
+        <hashTree>
+        </hashTree>
+        <com.maxoperf.jmeter.llm.LlmTtftResultSampler guiclass="TestBeanGUI" testclass="com.maxoperf.jmeter.llm.LlmTtftResultSampler" testname="ttft" enabled="true"/>
+        <hashTree>
+        </hashTree>
+      </hashTree>
+      <ThreadGroup guiclass="ThreadGroupGui" testclass="ThreadGroup" testname="stop" enabled="true">
+        <stringProp name="ThreadGroup.on_sample_error">continue</stringProp>
+        <elementProp name="ThreadGroup.main_controller" elementType="LoopController" guiclass="LoopControlPanel" testclass="LoopController" testname="loop" enabled="true">
+          <boolProp name="LoopController.continue_forever">false</boolProp>
+          <stringProp name="LoopController.loops">1</stringProp>
+        </elementProp>
+        <stringProp name="ThreadGroup.num_threads">${__P(stop.threads,0)}</stringProp>
+        <stringProp name="ThreadGroup.ramp_time">0</stringProp>
+      </ThreadGroup>
+      <hashTree>
+        <com.maxoperf.jmeter.llm.LlmStreamingSampler guiclass="TestBeanGUI" testclass="com.maxoperf.jmeter.llm.LlmStreamingSampler" testname="stopped" enabled="true">
+          <stringProp name="provider">openai</stringProp>
+          <stringProp name="baseUrl">${__P(base)}/openai/v1</stringProp>
+          <stringProp name="apiKey">${__P(llm.apiKey)}</stringProp>
+          <stringProp name="model">mock-hang</stringProp>
+          <stringProp name="messages">[{"role":"user","content":"Say hello"}]</stringProp>
+          <boolProp name="includeUsage">true</boolProp>
+        </com.maxoperf.jmeter.llm.LlmStreamingSampler>
+        <hashTree>
+        </hashTree>
+        <com.maxoperf.jmeter.llm.LlmTtftResultSampler guiclass="TestBeanGUI" testclass="com.maxoperf.jmeter.llm.LlmTtftResultSampler" testname="ttft" enabled="true"/>
+        <hashTree>
+        </hashTree>
+      </hashTree>
+      <ThreadGroup guiclass="ThreadGroupGui" testclass="ThreadGroup" testname="sampletimeout" enabled="true">
+        <stringProp name="ThreadGroup.on_sample_error">continue</stringProp>
+        <elementProp name="ThreadGroup.main_controller" elementType="LoopController" guiclass="LoopControlPanel" testclass="LoopController" testname="loop" enabled="true">
+          <boolProp name="LoopController.continue_forever">false</boolProp>
+          <stringProp name="LoopController.loops">1</stringProp>
+        </elementProp>
+        <stringProp name="ThreadGroup.num_threads">${__P(sampletimeout.threads,0)}</stringProp>
+        <stringProp name="ThreadGroup.ramp_time">0</stringProp>
+      </ThreadGroup>
+      <hashTree>
+        <com.maxoperf.jmeter.llm.LlmStreamingSampler guiclass="TestBeanGUI" testclass="com.maxoperf.jmeter.llm.LlmStreamingSampler" testname="sample-timeout" enabled="true">
+          <stringProp name="provider">openai</stringProp>
+          <stringProp name="baseUrl">${__P(base)}/openai/v1</stringProp>
+          <stringProp name="apiKey">${__P(llm.apiKey)}</stringProp>
+          <stringProp name="model">mock-hang</stringProp>
+          <stringProp name="messages">[{"role":"user","content":"Say hello"}]</stringProp>
+          <boolProp name="includeUsage">true</boolProp>
+        </com.maxoperf.jmeter.llm.LlmStreamingSampler>
+        <hashTree>
+          <SampleTimeout guiclass="SampleTimeoutGui" testclass="SampleTimeout" testname="sample timeout" enabled="true">
+            <stringProp name="InterruptTimer.timeout">1000</stringProp>
+          </SampleTimeout>
+          <hashTree>
+          </hashTree>
+        </hashTree>
+        <com.maxoperf.jmeter.llm.LlmTtftResultSampler guiclass="TestBeanGUI" testclass="com.maxoperf.jmeter.llm.LlmTtftResultSampler" testname="ttft" enabled="true"/>
+        <hashTree>
+        </hashTree>
+      </hashTree>
+    </hashTree>
+  </hashTree>
+</jmeterTestPlan>

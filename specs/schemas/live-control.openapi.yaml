@@ -1,0 +1,112 @@
+openapi: 3.1.0
+info:
+  title: Live control HTTP endpoint
+  version: 1.0.0
+  license: { name: Apache-2.0, identifier: Apache-2.0 }
+  description: >-
+    Any other path answers 404 (NotFound) and any other method on /state answers 405
+    (MethodNotAllowed). Authorization and Host checks run first.
+security:
+  - {}
+  - bearer: []
+paths:
+  /state:
+    get:
+      summary: Current state document
+      responses:
+        "200": { $ref: "#/components/responses/State" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
+    patch:
+      summary: Merge a change into the state document
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/StatePatch" }
+      responses:
+        "200": { $ref: "#/components/responses/State" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer }
+  responses:
+    State:
+      description: State document
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/State" }
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Unauthorized:
+      description: Missing or wrong bearer token
+      headers:
+        WWW-Authenticate: { required: true, schema: { type: string, const: Bearer } }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFound:
+      description: Unknown path
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    MethodNotAllowed:
+      description: Method other than GET or PATCH
+      headers:
+        Allow: { required: true, schema: { type: string, const: "GET, PATCH" } }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    State:
+      description: >-
+        Normalized document. A missing, wrongly typed or out-of-range field reads as its
+        default (revision 0, empty properties and files, paused false, otherwise null).
+        Unknown top-level keys are preserved.
+      type: object
+      required: [revision, updatedAtUnixMs, properties, virtualUsers, throughputRps, paused, files]
+      properties:
+        revision: { type: integer, minimum: 0 }
+        updatedAtUnixMs: { type: [integer, "null"] }
+        properties: { type: object, additionalProperties: { type: string } }
+        virtualUsers: { type: [integer, "null"], minimum: 0, maximum: 1000000 }
+        throughputRps: { type: [number, "null"], minimum: 0 }
+        paused: { type: boolean }
+        files: { type: array, items: { type: string } }
+    StatePatch:
+      type: object
+      additionalProperties: false
+      properties:
+        virtualUsers: { type: [integer, "null"], minimum: 0, maximum: 1000000 }
+        throughputRps: { type: [number, "null"], minimum: 0 }
+        paused: { type: boolean }
+        properties:
+          type: object
+          maxProperties: 100
+          additionalProperties: { type: [string, "null"] }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          enum:
+            - invalid_body
+            - unauthorized
+            - forbidden_host
+            - not_found
+            - method_not_allowed
+            - payload_too_large
+            - unsupported_media_type
+            - write_failed
+            - internal_error
+        detail: { type: string }

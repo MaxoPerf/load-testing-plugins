@@ -1,0 +1,103 @@
+name: release
+
+# Tag <tool>-<feature>-v<semver>. GitHub releases are always published; PyPI and npm only when
+# configured: secret PYPI_API_TOKEN or variable PYPI_TRUSTED_PUBLISHING=true, secret NPM_TOKEN.
+on:
+  push:
+    tags:
+      - 'jmeter-*-v*'
+      - 'k6-*-v*'
+      - 'gatling-*-v*'
+      - 'locust-*-v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/release.sh "$GITHUB_REF_NAME" "$RUNNER_TEMP/dist"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$GITHUB_REF_NAME" --notes "Artifacts and SHA256SUMS for $GITHUB_REF_NAME."
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  pypi:
+    needs: release
+    if: startsWith(github.ref_name, 'locust-')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - id: credential
+        env:
+          TOKEN: ${{ secrets.PYPI_API_TOKEN }}
+          TRUSTED: ${{ vars.PYPI_TRUSTED_PUBLISHING }}
+        run: |
+          if [ -n "$TOKEN" ] || [ "$TRUSTED" = "true" ]; then
+            echo "present=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "skipped: no credential"
+          fi
+      - if: steps.credential.outputs.present == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - if: steps.credential.outputs.present == 'true'
+        run: rm dist/SHA256SUMS
+      - if: steps.credential.outputs.present == 'true'
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          # Empty when trusted publishing is used.
+          password: ${{ secrets.PYPI_API_TOKEN }}
+
+  npm:
+    needs: release
+    if: startsWith(github.ref_name, 'k6-oauth2-')
+    runs-on: ubuntu-latest
+    steps:
+      - id: credential
+        env:
+          TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -n "$TOKEN" ]; then
+            echo "present=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "skipped: no credential"
+          fi
+      - if: steps.credential.outputs.present == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - if: steps.credential.outputs.present == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - if: steps.credential.outputs.present == 'true'
+        run: npm publish ./dist/*.tgz --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
