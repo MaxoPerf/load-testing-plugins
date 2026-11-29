@@ -94,7 +94,7 @@
           <RegexExtractor guiclass="RegexExtractorGui" testclass="RegexExtractor" testname="extract redirect" enabled="true">
             <stringProp name="RegexExtractor.useHeaders">true</stringProp>
             <stringProp name="RegexExtractor.refname">redirect</stringProp>
-            <stringProp name="RegexExtractor.regex">Location: (\S+)</stringProp>
+            <stringProp name="RegexExtractor.regex">(?i)Location:\s*(\S+)</stringProp>
             <stringProp name="RegexExtractor.template">$1$</stringProp>
             <stringProp name="RegexExtractor.match_number">1</stringProp>
             <stringProp name="RegexExtractor.default">redirect_not_found</stringProp>

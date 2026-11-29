@@ -4,6 +4,7 @@
     "name": "MaxoPerf OAuth2 Token",
     "description": "Shared, auto-refreshing OAuth2 access tokens: client credentials, password, refresh token, authorization code with PKCE (scripted or interactive) and device code, with one config element and three functions.",
     "helpUrl": "https://github.com/MaxoPerf/load-testing-plugins/tree/main/jmeter/oauth2",
+    "screenshotUrl": "https://raw.githubusercontent.com/MaxoPerf/load-testing-plugins/main/jmeter/oauth2/screenshot.png",
     "vendor": "MaxoPerf",
     "markerClass": "com.maxoperf.jmeter.oauth2.OAuth2TokenConfig",
     "componentClasses": [

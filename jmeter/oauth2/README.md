@@ -17,6 +17,8 @@ cp maxoperf-jmeter-oauth2-0.1.0.jar "$JMETER_HOME/lib/ext/"
 
 Build it yourself (needs Docker): `jmeter/oauth2/build.sh <outdir>`.
 
+![The OAuth2 Token element in the JMeter GUI](screenshot.png)
+
 ## Quick start
 
 1. Add **Config Element > OAuth2 Token (MaxoPerf)** at **Test Plan level**.
@@ -69,7 +71,8 @@ written, so put no space after the comma before it.
 - **Client credentials, password, refresh token:** the first use fetches the token.
 - **Scripted authorization code + PKCE** (one login per virtual user): request
   `${__maxoperfOAuth2AuthUrl(web)}`, submit your login page with ordinary samplers with *Follow
-  Redirects* off, extract the `Location` header into a variable, then use
+  Redirects* off, extract the `Location` header into a variable (match the name case-insensitively, as in
+  `(?i)Location:\s*(\S+)`: many servers and proxies send `location:`), then use
   `${__maxoperfOAuth2Exchange(web,${redirect})}`. Later requests can use
   `${__maxoperfOAuth2Token(web)}`. Do not put a Header Manager using the token above the login
   requests themselves, or they are marked failed (there is no token yet).
