@@ -30,14 +30,14 @@ function parse(text) {
   const tokens = /"(?:[^"\\]|\\.)*"\s*:?|[{}]/g;
   let match;
   while ((match = tokens.exec(text))) {
-    const token = match[0];
-    if (token === '{') objects.push(new Set());
-    else if (token === '}') objects.pop();
+    const jsonToken = match[0];
+    if (jsonToken === '{') objects.push(new Set());
+    else if (jsonToken === '}') objects.pop();
     else {
-      const rest = token.replace(/\\\\|\\ud[89ab]..\\ud[c-f]../gi, '');
+      const rest = jsonToken.replace(/\\\\|\\ud[89ab]..\\ud[c-f]../gi, '');
       if (/\\ud[89a-f]/i.test(rest)) throw Error();
-      if (token.endsWith(':')) {
-        const name = JSON.parse(token.slice(0, -1));
+      if (jsonToken.endsWith(':')) {
+        const name = JSON.parse(jsonToken.slice(0, -1));
         const keys = objects[objects.length - 1];
         if (keys.has(name)) throw Error();
         keys.add(name);
