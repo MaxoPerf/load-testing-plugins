@@ -37,6 +37,10 @@ jobs:
       fail-fast: false
       matrix:
         dir:
+          - k6/correlation
+          - jmeter/correlation
+          - locust/correlation
+          - gatling/correlation
           - k6/ai-runtime
           - jmeter/ai-runtime
           - locust/ai-runtime

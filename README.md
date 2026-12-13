@@ -5,6 +5,10 @@ MaxoPerf: no telemetry, no phone-home.
 
 | Directory | Plugin |
 | --- | --- |
+| [`k6/correlation`](k6/correlation) | Reuse rotating JSON response values in k6 query parameters |
+| [`jmeter/correlation`](jmeter/correlation) | Reuse rotating JSON response values in JMeter query parameters |
+| [`locust/correlation`](locust/correlation) | Reuse rotating JSON response values in Locust query parameters |
+| [`gatling/correlation`](gatling/correlation) | Reuse rotating JSON response values in Gatling query parameters |
 | [`k6/ai-runtime`](k6/ai-runtime) | Check HTTP responses through a local AI runtime in k6 |
 | [`jmeter/ai-runtime`](jmeter/ai-runtime) | Check HTTP responses through a local AI runtime in JMeter |
 | [`locust/ai-runtime`](locust/ai-runtime) | Check HTTP responses through a local AI runtime in Locust |
@@ -20,7 +24,7 @@ MaxoPerf: no telemetry, no phone-home.
 | [`locust/grpc`](locust/grpc) | gRPC for Locust |
 | [`gatling/grpc`](gatling/grpc) | gRPC for Gatling |
 
-The [runtime bridge contract](specs/ai-runtime.md) explains how to use your own host, control costs and protect response data. The four generators are bundled in MiniPerf. Change the source here first, then sync the copies in MiniPerf.
+The [runtime bridge contract](specs/ai-runtime.md) explains how to use your own host, control costs and protect response data. Use [automatic correlation](specs/correlation.md) for recording comparison, optional AI recommendations and deterministic replay. MiniPerf bundles the generators for both features. Change the source here first, then sync the copies in MiniPerf.
 
 Each directory has its own README with install steps, an example and the supported
 tool versions. Downloads are attached to this repository's GitHub releases, with

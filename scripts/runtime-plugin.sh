@@ -9,7 +9,18 @@ case "${2:-}" in
   gatling) file=MiniPerfRuntime.java ;;
   *) exit 2 ;;
 esac
-args=(--rm --network none --read-only --user "$(id -u):$(id -g)" -v "$root:/plugins:ro" -w "/plugins/$2/ai-runtime")
+feature="${PLUGIN_FEATURE:-ai-runtime}"
+if [[ "$feature" == correlation ]]; then
+  case "$2" in
+    k6) file=correlation.js ;;
+    jmeter) file=correlation.groovy ;;
+    locust) file=miniperf_correlation.py ;;
+    gatling) file=MiniPerfCorrelation.java ;;
+  esac
+elif [[ "$feature" != ai-runtime ]]; then
+  exit 2
+fi
+args=(--rm --network none --read-only --user "$(id -u):$(id -g)" -v "$root:/plugins:ro" -w "/plugins/$2/$feature")
 case "$1" in
   test) ;;
   build)
@@ -21,7 +32,7 @@ esac
 docker run "${args[@]}" node:22.22.0-bookworm-slim bash -euc '
   node --disable-warning=ExperimentalWarning /plugins/scripts/runtime-plugin.mjs "$@"
   if [[ "$1" == build ]]; then
-    cp README.md plugin.ts /plugins/LICENSE /plugins/NOTICE /plugins/specs/ai-runtime.md /work/
-    tar -C /work -czf "/out/$2-ai-runtime-$4.tar.gz" .
+    cp README.md plugin.ts /plugins/LICENSE /plugins/NOTICE /plugins/specs/$5.md /work/
+    tar -C /work -czf "/out/$2-$5-$4.tar.gz" .
   fi
-' bash "$1" "$2" "$file" "${RELEASE_VERSION:-0.1.0}"
+' bash "$1" "$2" "$file" "${RELEASE_VERSION:-0.1.0}" "$feature"

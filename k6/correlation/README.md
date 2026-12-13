@@ -1,0 +1,91 @@
+# Reuse a JSON response value in k6
+
+A catalog returns a different book ID on each visit. Use `createCorrelation()` inside the k6 iteration to capture that ID and pass it to the next request. Each virtual user starts each iteration with an empty set of values. This JavaScript module works with stock k6 and runs without an evaluator, credentials or a model.
+
+## Run a loopback example
+
+Use a fresh directory containing a copy of `plugin.ts`. Install k6 on your PATH and use Node.js 22.12 or later to generate the module and serve the fixture. The example runs two virtual users with two iterations each.
+
+Save the native k6 script as `main.js`.
+
+```js
+import { check, fail } from 'k6';
+import { createCorrelation } from './correlation.js';
+
+export const options = {
+  scenarios: {
+    books: { executor: 'per-vu-iterations', vus: 2, iterations: 2 },
+  },
+  thresholds: { checks: ['rate==1'] },
+};
+
+export default function () {
+  const values = createCorrelation();
+  const catalog = values.request('GET', __ENV.ORIGIN + '/catalog', null, {
+    tags: { name: 'catalog' },
+    responseType: 'text',
+  });
+  if (!check(catalog, { 'catalog ready': r => r.status === 200 })) {
+    fail('Catalog unavailable');
+  }
+
+  values.extract(catalog, { item: ['book', 'id'] });
+  const details = values.request('GET', __ENV.ORIGIN + '/details?format=json',
+    { bookId: 'item' }, { tags: { name: 'details' } });
+  if (!check(details, { 'book found': r => r.status === 200 })) {
+    fail('Book lookup failed');
+  }
+}
+```
+
+Save the fixture and launcher as `run.mjs`. The ID contains spaces, an ampersand and a plus sign. The server checks that each lookup preserves the ID and the existing `format` parameter.
+
+```js
+import { execFile } from 'node:child_process';
+import { once } from 'node:events';
+import { writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { promisify } from 'node:util';
+import { k6CorrelationPlugin } from './plugin.ts';
+
+await writeFile('correlation.js', k6CorrelationPlugin());
+let issued = 0;
+const pending = new Set();
+const server = createServer((req, res) => {
+  const { pathname, searchParams } = new URL(req.url, 'http://127.0.0.1');
+  if (pathname === '/catalog') {
+    const id = 'Forest & Sky +' + (++issued);
+    pending.add(id);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ book: { id } }));
+  }
+  const found = pathname === '/details' && searchParams.get('format') === 'json'
+    && pending.delete(searchParams.get('bookId'));
+  res.writeHead(found ? 200 : 404).end();
+});
+server.listen(0, '127.0.0.1');
+await once(server, 'listening');
+try {
+  const { stdout } = await promisify(execFile)('k6', ['run', '--no-usage-report', 'main.js'], {
+    env: { PATH: process.env.PATH, ORIGIN: 'http://127.0.0.1:' + server.address().port },
+  });
+  console.log(stdout);
+  console.log({ issued, unused: pending.size });
+} finally {
+  server.close();
+}
+```
+
+Run the launcher from that directory.
+
+```bash
+node --experimental-strip-types run.mjs
+```
+
+Expect eight application requests, four IDs issued and zero unused. Change the path to `['book', 'missing']` to see extraction fail before the details request. The failed check ends the iteration and the threshold makes k6 exit nonzero.
+
+## Use the helper in a test
+
+- `values.extract(response, rules)` maps each variable to an array of 1–16 case-sensitive JSON object keys. Use a complete JSON text response up to 32 KiB. Each selected value must be a nonempty string of at most 4,096 UTF-8 bytes. The helper publishes values together after every path succeeds.
+- `values.request(method, url, query, params)` sends a request without a body. Give it a stable `params.tags.name`. Pass `null` for no query bindings, or map new query parameter names to previously captured variables. Use an absolute URL on the same origin. The helper encodes each value once and disables redirects.
+- Keep HTTP debugging and host overrides off. Use public identifiers only. Query parameters may appear in server and proxy logs. Keep the checks threshold enabled so failed bindings fail the run.

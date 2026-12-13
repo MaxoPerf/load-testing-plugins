@@ -44,7 +44,7 @@ jobs:
 
   pypi:
     needs: release
-    if: startsWith(github.ref_name, 'locust-') && !startsWith(github.ref_name, 'locust-ai-runtime-')
+    if: startsWith(github.ref_name, 'locust-') && !startsWith(github.ref_name, 'locust-ai-runtime-') && !startsWith(github.ref_name, 'locust-correlation-')
     runs-on: ubuntu-latest
     permissions:
       contents: read

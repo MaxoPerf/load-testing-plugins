@@ -1,0 +1,37 @@
+# Automatic correlation
+
+A booking service returns a new reference on every visit. A later request
+must carry that same reference. A recording alone has a fixed value. The
+correlation plugins extract the actual value at execution time for each user.
+
+## Decide what to reuse
+
+1. Capture the same sequence twice with different references. Remove sensitive
+   material before storing recordings. Keep the order and HTTP statuses intact.
+2. Run `miniperf plan api.yaml --correlate visits.json --output review.json`. MiniPerf
+   looks for string values in earlier JSON objects that reappear in a later
+   query parameter on the same origin and change across recordings.
+3. For an optional AI review, append `--compile-provider local --compile-model local --compile-endpoint http://127.0.0.1:8080/v1` for a compatible server.
+   Only candidate metadata goes to the model. Review the field and request
+   names first. The model can select existing candidates. It cannot change
+   a URL or supply executable code.
+4. Review the producer, JSON path, consumer and parameter. If the order and
+   customer IDs both match, inspect another visit before choosing. Apply only
+   the intended mapping with `miniperf compile api.yaml --correlate visits.json --approve-correlation review.json --accept-correlation 1 --output reviewed`.
+   Inspect the resulting YAML and lock. Re-run discovery if input files change.
+5. Export with `miniperf compile reviewed/api.yaml --executor k6 --output scripts`.
+   Substitute `jmeter`, `locust` or `gatling` as needed.
+
+## Run without a model
+
+You can also write the same extraction and query mapping by hand or use the
+native modules directly. Run `k6/correlation/build.sh dist` from this repository
+to package the module with its README and generator. Each engine has a matching
+build script. The generated module needs no AI service, provider key or runtime
+bridge. If a separate runtime assertion is present, its own grant still applies.
+
+Use nonempty strings of up to 4,096 UTF-8 bytes from JSON objects of at most
+32 KiB. Use plain identifier keys. Missing or invalid data must stop dependent
+requests for that iteration. Never use a previous iteration's value as a
+fallback. Keep credentials and personal information out of query strings.
+The application, proxies and engine logs may record the complete URL.

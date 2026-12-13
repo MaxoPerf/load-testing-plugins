@@ -1,0 +1,98 @@
+/** A standalone k6 module. Create a fresh binding set in each iteration. */
+export function k6CorrelationPlugin():string {
+  return String.raw`import http from 'k6/http';
+import exec from 'k6/execution';
+import encoding from 'k6/encoding';
+import { check, fail } from 'k6';
+
+function reject() {
+  check(false, { 'MiniPerf correlation': ok => ok });
+  fail('MiniPerf correlation failed');
+}
+
+function fits(text, limit) {
+  return typeof text === 'string' && text.length > 0 && text.length <= limit &&
+    (text.length * 3 <= limit || Math.floor(encoding.b64encode(text, 'rawstd').length * 3 / 4) <= limit);
+}
+
+function origin(url) {
+  const match = /^(https?):\/\/([^/?#@\s\\]+)(?:[/?]|$)/i.exec(url);
+  if (!match) throw Error();
+  const scheme = match[1].toLowerCase();
+  return scheme + '://' + match[2].toLowerCase().replace(scheme === 'https' ? /:443$/ : /:80$/, '');
+}
+
+// k6's JSON decoder keeps the last duplicate key and replaces lone surrogate
+// escapes. Inspect the original tokens before trusting any decoded value.
+function parse(text) {
+  const data = JSON.parse(text);
+  const objects = [];
+  const tokens = /"(?:[^"\\]|\\.)*"\s*:?|[{}]/g;
+  let match;
+  while ((match = tokens.exec(text))) {
+    const token = match[0];
+    if (token === '{') objects.push(new Set());
+    else if (token === '}') objects.pop();
+    else {
+      const rest = token.replace(/\\\\|\\ud[89ab]..\\ud[c-f]../gi, '');
+      if (/\\ud[89a-f]/i.test(rest)) throw Error();
+      if (token.endsWith(':')) {
+        const name = JSON.parse(token.slice(0, -1));
+        const keys = objects[objects.length - 1];
+        if (keys.has(name)) throw Error();
+        keys.add(name);
+      }
+    }
+  }
+  return data;
+}
+
+export function createCorrelation() {
+  const settings = exec.test.options;
+  if (settings.httpDebug || settings.hosts) exec.test.abort('Unsafe k6 correlation settings');
+  const values = new Map();
+
+  function extract(response, rules) {
+    try {
+      if (!fits(response.body, 32768)) throw Error();
+      const source = origin(response.url);
+      const data = parse(response.body);
+      const pending = new Map();
+      for (const [name, path] of Object.entries(rules)) {
+        if (values.has(name) || !Array.isArray(path) || !path.length || path.length > 16) throw Error();
+        let value = data;
+        for (const key of path) {
+          if (!value || typeof value !== 'object' || Array.isArray(value) ||
+              typeof key !== 'string' || !Object.prototype.hasOwnProperty.call(value, key)) throw Error();
+          value = value[key];
+        }
+        if (!fits(value, 4096)) throw Error();
+        pending.set(name, { source, encoded: encodeURIComponent(value) });
+      }
+      if (!pending.size) throw Error();
+      pending.forEach((value, name) => values.set(name, value));
+    } catch { reject(); }
+  }
+
+  function request(method, url, query, params) {
+    try {
+      if (!params.tags.name) throw Error();
+      if (query) {
+        const target = origin(url);
+        const pairs = Object.entries(query).map(([key, name]) => {
+          const value = values.get(name);
+          if (!value || target !== value.source) throw Error();
+          return encodeURIComponent(key) + '=' + value.encoded;
+        });
+        if (!pairs.length) throw Error();
+        url += (url.includes('?') ? '&' : '?') + pairs.join('&');
+      }
+      // Suppress native warnings that include the URL on transport errors.
+      return http.request(method, url, null, { ...params, redirects: 0, throw: true });
+    } catch { reject(); }
+  }
+
+  return { extract, request };
+}
+`;
+}
