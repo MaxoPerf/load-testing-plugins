@@ -1,0 +1,170 @@
+/** Standalone JSR223 Assertion (Groovy). Pass one step ID in Parameters.
+ * The launcher supplies bridge credentials only in the worker environment. */
+export function jmeterRuntimePlugin(stepIds:readonly string[],timeoutMs:number):string {
+  if(!Array.isArray(stepIds)||!stepIds.length||new Set(stepIds).size!==stepIds.length||
+     Array.from(stepIds).some(id=>typeof id!=='string'||!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(id)))
+    throw Error('Expected distinct JMeter runtime step IDs');
+  if(!Number.isInteger(timeoutMs)||timeoutMs<1||timeoutMs>120000)
+    throw Error('Invalid JMeter runtime timeout');
+  return String.raw`import com.fasterxml.jackson.core.JsonToken
+import com.fasterxml.jackson.databind.ObjectMapper
+import groovy.transform.CompileStatic
+import groovy.transform.Field
+import java.net.http.*
+import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets
+import java.time.Duration
+import java.util.concurrent.*
+
+// The future completes only after EOF. Bound the body as it arrives, including
+// chunked replies without a Content-Length, and cancel on deadline.
+@CompileStatic
+class RuntimeVerdict implements HttpResponse.BodySubscriber<byte[]> {
+    final CompletableFuture<byte[]> result = new CompletableFuture<byte[]>()
+    final ByteArrayOutputStream bytes = new ByteArrayOutputStream()
+    Flow.Subscription subscription
+    CompletionStage<byte[]> getBody() { result }
+    void onSubscribe(Flow.Subscription sub) {
+        subscription = sub
+        sub.request(Long.MAX_VALUE)
+    }
+    void onNext(List<ByteBuffer> buffers) {
+        for (ByteBuffer buffer : buffers) {
+            int length = buffer.remaining()
+            if (length > 256 - bytes.size()) {
+                subscription.cancel()
+                result.completeExceptionally(new IOException())
+                return
+            }
+            byte[] data = new byte[length]
+            buffer.get(data)
+            bytes.write(data, 0, length)
+        }
+    }
+    void onComplete() { result.complete(bytes.toByteArray()) }
+    void onError(Throwable error) { result.completeExceptionally(error) }
+}
+
+@Field static final Set steps = ${JSON.stringify(stepIds)} as Set
+@Field static final ObjectMapper json = new ObjectMapper()
+@Field static final HttpClient bridge = HttpClient.newBuilder()
+    .proxy(HttpClient.Builder.NO_PROXY).version(HttpClient.Version.HTTP_1_1)
+    .followRedirects(HttpClient.Redirect.NEVER).build()
+
+void protect(sample, String token, String body) {
+    def secrets = [token] as Set
+    def addCookie = { String field ->
+        for (String item : field.split(';')) {
+            int eq = item.indexOf('=')
+            if (eq > 0) secrets.add(item.substring(eq + 1).trim().replaceAll(/^"|"$/, ''))
+        }
+    }
+    def cookies = sample.metaClass.respondsTo(sample, 'getCookies') ? sample.getCookies() : null
+    if (cookies) {
+        if (cookies.length() > 65536) throw new IOException()
+        addCookie(cookies)
+    }
+    String type = null
+    for (boolean response : [false, true]) {
+        String headers = response ? sample.getResponseHeaders() : sample.getRequestHeaders()
+        if (!headers) continue
+        if (headers.length() > 65536) throw new IOException()
+        for (String line : headers.readLines()) {
+            int separator = line.indexOf(':')
+            if (separator <= 0) continue
+            String name = line.substring(0, separator).trim()
+            if (response && name.equalsIgnoreCase('Content-Type')) {
+                if (type != null) throw new IOException()
+                type = line.substring(separator + 1).split(';', 2)[0].trim().toLowerCase(Locale.ROOT)
+                if (!(type ==~ /text\/plain|application\/(?:[a-z0-9._-]+\+)?json/)) throw new IOException()
+            }
+            if (!(name =~ /(?i)password|passwd|passcode|secret|token|authorization|cookie|credential|api[-_ ]?key|private[-_ ]?key|access[-_ ]?key|session|signature|^pwd$/)) continue
+            String field = line.substring(separator + 1).trim()
+            secrets.add(field)
+            secrets.add(field.replaceFirst(/(?i)^(?:bearer|basic)\s+/, ''))
+            if (name =~ /(?i)cookie/) addCookie(field)
+        }
+    }
+    if (secrets.size() > 128) throw new IOException()
+    def inspect = { String value ->
+        for (String secret : secrets) {
+            if (secret && value.contains(secret)) throw new IOException()
+        }
+    }
+    inspect(body)
+    // Scan decoded keys and strings too, including duplicate fields.
+    if (type?.endsWith('json') || (body =~ /^\s*[\[{"]/)) {
+        json.factory.createParser(body).withCloseable { parser ->
+            def root = parser.parsingContext
+            while (parser.nextToken() != null) {
+                if (parser.currentToken() in [JsonToken.FIELD_NAME, JsonToken.VALUE_STRING]) inspect(parser.text)
+            }
+            if (root.entryCount != 1) throw new IOException()
+        }
+    }
+}
+
+// Do not spend a grant on a sample whose status or earlier live check failed.
+if (SampleResult.getAssertionResults().any { it.isFailure() || it.isError() }) {
+    if (!SampleResult.isStopThread()) SampleResult.setStartNextThreadLoop(true)
+    return
+}
+
+String failure = 'Invalid MiniPerf runtime configuration'
+boolean negative = false
+try {
+    String port = System.getenv('MINIPERF_RUNTIME_PORT')
+    String token = System.getenv('MINIPERF_RUNTIME_TOKEN')
+    String scenario = ctx.threadGroup.name
+    int vu = ctx.threadNum + 1
+    int iteration = vars.iteration - 1
+    if (!steps.contains(Parameters) || !(port ==~ /[1-9][0-9]{0,4}/) || port.toInteger() > 65535 ||
+        !(token ==~ /[A-Za-z0-9_-]{32,128}/) || !scenario || scenario.length() > 128 ||
+        (scenario =~ /[\x00-\x1f\x7f]/) || vu < 1 || iteration < 0) return
+
+    failure = 'Invalid or oversized MiniPerf runtime response evidence'
+    String code = SampleResult.getResponseCode()
+    byte[] data = SampleResult.getResponseData()
+    if (!(code ==~ /[1-5][0-9]{2}/) || data == null || data.length > 32768) return
+    String body = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(data)).toString()
+    failure = 'Unsafe MiniPerf runtime evidence'
+    protect(SampleResult, token, body)
+    byte[] payload = json.writeValueAsBytes([stepId:Parameters, vu:vu, iteration:iteration,
+        scenario:scenario, status:code.toInteger(), body:body])
+    if (payload.length > 131072) return
+
+    // Direct loopback, outside JMeter samplers, cookies and KPI accounting.
+    failure = 'MiniPerf runtime bridge unavailable'
+    def request = HttpRequest.newBuilder(URI.create('http://127.0.0.1:' + port + '/evaluate'))
+        .header('Content-Type', 'application/json').header('Authorization', 'Bearer ' + token)
+        .timeout(Duration.ofMillis(${timeoutMs})).POST(HttpRequest.BodyPublishers.ofByteArray(payload)).build()
+    def pending = bridge.sendAsync(request, { info -> new RuntimeVerdict() } as HttpResponse.BodyHandler)
+    def reply
+    try {
+        reply = pending.get(${timeoutMs}, TimeUnit.MILLISECONDS)
+    } finally {
+        pending.cancel(true)
+    }
+    if (reply.statusCode() == 504) throw new TimeoutException()
+    if (reply.statusCode() != 200) return
+    failure = 'Invalid MiniPerf runtime verdict'
+    String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(reply.body())).toString()
+    def decision = text =~ /[ \t\r\n]*\{[ \t\r\n]*"outcome"[ \t\r\n]*:[ \t\r\n]*"(pass|fail)"[ \t\r\n]*\}[ \t\r\n]*/
+    if (!decision.matches()) return
+    negative = decision.group(1) == 'fail'
+    failure = negative ? 'MiniPerf runtime assertion failed' : null
+} catch (InterruptedException ignored) {
+    Thread.currentThread().interrupt()
+} catch (Exception error) {
+    if (error instanceof TimeoutException || error.cause instanceof HttpTimeoutException)
+        failure = 'MiniPerf runtime bridge timed out'
+} finally {
+    if (failure != null) {
+        AssertionResult.setFailure(true)
+        AssertionResult.setFailureMessage(failure)
+        if (negative) SampleResult.setStartNextThreadLoop(true)
+        else SampleResult.setStopThread(true)
+    }
+}
+`;
+}

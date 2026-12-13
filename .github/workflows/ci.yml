@@ -37,6 +37,10 @@ jobs:
       fail-fast: false
       matrix:
         dir:
+          - k6/ai-runtime
+          - jmeter/ai-runtime
+          - locust/ai-runtime
+          - gatling/ai-runtime
           - locust/live-control
           - gatling/live-control
           - locust/llm

@@ -5,6 +5,10 @@ MaxoPerf: no telemetry, no phone-home.
 
 | Directory | Plugin |
 | --- | --- |
+| [`k6/ai-runtime`](k6/ai-runtime) | Check HTTP responses through a local AI runtime in k6 |
+| [`jmeter/ai-runtime`](jmeter/ai-runtime) | Check HTTP responses through a local AI runtime in JMeter |
+| [`locust/ai-runtime`](locust/ai-runtime) | Check HTTP responses through a local AI runtime in Locust |
+| [`gatling/ai-runtime`](gatling/ai-runtime) | Check HTTP responses through a local AI runtime in Gatling |
 | [`locust/live-control`](locust/live-control) | Change users, pause state and properties of a running test, for Locust |
 | [`gatling/live-control`](gatling/live-control) | Change users, throughput and properties of a running test, for Gatling |
 | [`locust/llm`](locust/llm) | LLM streaming (TTFT, tokens) for Locust |
@@ -15,6 +19,8 @@ MaxoPerf: no telemetry, no phone-home.
 | [`k6/oauth2`](k6/oauth2) | OAuth2 flows for k6 |
 | [`locust/grpc`](locust/grpc) | gRPC for Locust |
 | [`gatling/grpc`](gatling/grpc) | gRPC for Gatling |
+
+The [runtime bridge contract](specs/ai-runtime.md) explains how to use your own host, control costs and protect response data. The four generators are bundled in MiniPerf. Change the source here first, then sync the copies in MiniPerf.
 
 Each directory has its own README with install steps, an example and the supported
 tool versions. Downloads are attached to this repository's GitHub releases, with

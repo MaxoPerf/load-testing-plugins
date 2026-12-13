@@ -1,0 +1,141 @@
+/** A standalone Locust module. Import it before the worker's init event. */
+export function locustRuntimePlugin(stepIds:readonly string[],timeoutMs:number):string {
+  if(!Array.isArray(stepIds)||!stepIds.length||new Set(stepIds).size!==stepIds.length||
+     Array.from(stepIds).some(id=>typeof id!=='string'||!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(id)))
+    throw Error('Expected distinct Locust runtime step IDs');
+  if(!Number.isInteger(timeoutMs)||timeoutMs<1||timeoutMs>120000)
+    throw Error('Invalid Locust runtime timeout');
+  return String.raw`import json
+import os
+import re
+from contextlib import closing
+from http.client import HTTPConnection
+from http.cookies import SimpleCookie
+
+import gevent
+from locust import events
+from locust.clients import ResponseContextManager
+from locust.contrib.fasthttp import FastResponse
+from locust.exception import RescheduleTask, StopTest
+
+_STEPS = frozenset(${JSON.stringify(stepIds)})
+_TIMEOUT = ${timeoutMs} / 1000
+_PRIVATE = re.compile(r'password|passwd|passcode|secret|token|authorization|cookie|credential|api[-_ ]?key|private[-_ ]?key|access[-_ ]?key|session|signature|^pwd$', re.I)
+_environment = None
+
+
+@events.init.add_listener
+def _init(environment, **kwargs):
+    global _environment
+    _environment = environment
+
+
+@events.request.add_listener
+def _reported(response=None, **kwargs):
+    # Both clients leave _entered true after __exit__. FastHttpUser reports
+    # the wrapped response, which is also referenced by request_meta.
+    if isinstance(response, (ResponseContextManager, FastResponse)):
+        response._miniperf_reported = True
+
+
+def _protect(response, body, token):
+    # Keep headers on this worker and reject echoes in raw and decoded JSON.
+    values = {token}
+    content_type = None
+    for source in (response, response.request):
+        for name, value in source.headers.items():
+            if source is response and name.lower() == 'content-type':
+                if content_type is not None:
+                    raise ValueError()
+                content_type = value.split(';', 1)[0].strip().lower()
+                if content_type != 'text/plain' and not re.fullmatch(r'application/(?:[\w.-]+\+)?json', content_type, re.ASCII):
+                    raise ValueError()
+            if not _PRIVATE.search(name):
+                continue
+            values.add(value)
+            values.add(re.sub(r'^(?:bearer|basic)\s+', '', value, flags=re.I))
+            if name.lower() in ('set-cookie', 'cookie'):
+                cookies = SimpleCookie(value)
+                if value and not cookies:
+                    raise ValueError()
+                values.update(cookie.value for cookie in cookies.values())
+
+    def inspect(item):
+        if isinstance(item, str) and any(value and value in item for value in values):
+            raise ValueError()
+        if isinstance(item, list):
+            for entry in item:
+                inspect(entry)
+        if isinstance(item, dict):
+            for key, entry in item.items():
+                inspect(key)
+                inspect(entry)
+
+    def invalid_constant(_):
+        raise ValueError()
+
+    inspect(body)
+    if (content_type or '').endswith('json') or body.lstrip().startswith(('[', '{', '"')):
+        inspect(json.loads(body, parse_constant=invalid_constant))
+
+
+def _verdict(step_id, response, vu, iteration, scenario):
+    port = os.environ.get('MINIPERF_RUNTIME_PORT', '')
+    token = os.environ.get('MINIPERF_RUNTIME_TOKEN', '')
+    if (step_id not in _STEPS or not re.fullmatch(r'[1-9][0-9]{0,4}', port) or int(port) > 65535
+            or not re.fullmatch(r'[A-Za-z0-9_-]{32,128}', token)
+            or type(vu) is not int or not 1 <= vu <= 9007199254740991
+            or type(iteration) is not int or not 0 <= iteration <= 9007199254740991
+            or not re.fullmatch(r'[^\x00-\x1f\x7f]{1,128}', scenario) or len(scenario.encode('utf-16-le')) > 256):
+        raise ValueError()
+    status = response.status_code
+    # Never read an unconsumed stream or include its download in evaluator time.
+    cached = '_cached_content' if isinstance(response, FastResponse) else '_content'
+    raw = getattr(response, cached, None)
+    if not 100 <= status <= 599 or not isinstance(raw, bytes) or len(raw) > 32768:
+        raise ValueError()
+    body = raw.decode('utf-8')
+    _protect(response, body, token)
+    payload = json.dumps(dict(stepId=step_id, vu=vu, iteration=iteration, scenario=scenario,
+                              status=status, body=body), ensure_ascii=False, separators=(',', ':')).encode()
+    if len(payload) > 131072:
+        raise ValueError()
+
+    # A separate, single-use connection bypasses Locust metrics, cookies and proxies.
+    # Bound total wait as well as socket inactivity. No redirects or retries.
+    with gevent.Timeout(_TIMEOUT, TimeoutError()), closing(HTTPConnection('127.0.0.1', int(port), timeout=_TIMEOUT)) as conn:
+        conn.request('POST', '/evaluate', payload, {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token})
+        with conn.getresponse() as reply:
+            if reply.status == 504:
+                raise TimeoutError()
+            if reply.status != 200:
+                raise ValueError()
+            data = reply.read(257)
+            match = re.fullmatch(rb'\s*\{\s*"outcome"\s*:\s*"(pass|fail)"\s*\}\s*', data)
+            if not match or len(data) > 256 or reply.length not in (0, None):
+                raise ValueError()
+            return match.group(1) == b'pass'
+
+
+def evaluate(step_id, response, vu, iteration, scenario):
+    """Call inside a with-block with catch_response=True. Failure ends the task."""
+    entered = (getattr(response, '_entered', False) and getattr(response, '_catch_response', False)
+               and not getattr(response.request_meta['response'], '_miniperf_reported', False))
+    try:
+        if not entered:
+            raise ValueError()
+        passed = _verdict(step_id, response, vu, iteration, scenario)
+    except Exception as error:
+        # Never pass provider text, the token or native exception details to the report.
+        message = 'MiniPerf runtime bridge timed out' if isinstance(error, TimeoutError) else 'MiniPerf runtime evaluation failed'
+        if entered:
+            response.failure(RuntimeError(message))
+        if _environment is not None:
+            _environment.process_exit_code = 1
+            gevent.spawn(_environment.runner.quit)
+        raise StopTest(message) from None
+    if not passed:
+        response.failure('MiniPerf runtime assertion failed')
+        raise RescheduleTask()
+`;
+}
