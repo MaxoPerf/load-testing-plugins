@@ -74,7 +74,7 @@ export function createCorrelation() {
     } catch { reject(); }
   }
 
-  function request(method, url, query, params) {
+  function request(method, url, query, params, body = null) {
     try {
       if (!params.tags.name) throw Error();
       if (query) {
@@ -88,7 +88,7 @@ export function createCorrelation() {
         url += (url.includes('?') ? '&' : '?') + pairs.join('&');
       }
       // Suppress native warnings that include the URL on transport errors.
-      return http.request(method, url, null, { ...params, redirects: 0, throw: true });
+      return http.request(method, url, body, { ...params, redirects: 0, throw: true });
     } catch { reject(); }
   }
 
