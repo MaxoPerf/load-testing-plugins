@@ -37,7 +37,7 @@ public final class MiniPerfCorrelation {
     return state.values.get(name);
   }
 
-  private static boolean capture(byte[] body, Session session, Map<String,List<String>> paths) {
+  private static boolean capture(byte[] body, Session session, Map<String,JsonNode> paths) {
     MiniPerfCorrelation state = session.get(KEY);
     if (state == null) return false;
     state.values.keySet().removeAll(paths.keySet());
@@ -48,9 +48,10 @@ public final class MiniPerfCorrelation {
       var next = new HashMap<String,String>();
       for (var entry : paths.entrySet()) {
         JsonNode node = root;
-        for (String part : entry.getValue()) {
-          if (!node.isObject() || !node.has(part)) return false;
-          node = node.get(part);
+        for (JsonNode part : entry.getValue()) {
+          // Jackson's typed accessors never coerce a numeric index to an object key.
+          node = part.isInt() ? node.get(part.intValue()) : node.get(part.textValue());
+          if (node == null) return false;
         }
         if (!node.isTextual()) return false;
         String raw = node.textValue();
@@ -66,7 +67,7 @@ public final class MiniPerfCorrelation {
   }
 
   public static HttpRequestActionBuilder bind(HttpRequestActionBuilder request, String bindings) {
-    var paths = new LinkedHashMap<String,List<String>>();
+    var paths = new LinkedHashMap<String,JsonNode>();
     try {
       JsonNode spec = JSON.readTree(bindings);
       if (!spec.isObject()) throw new IllegalArgumentException();
@@ -81,9 +82,12 @@ public final class MiniPerfCorrelation {
           JsonNode arg = field.getValue();
           if (extract) {
             if (!arg.isArray() || arg.size() < 1 || arg.size() > 16) throw new IllegalArgumentException();
-            var parts = new ArrayList<String>();
-            for (var part : arg) parts.add(identifier(part.textValue()));
-            paths.put(name,parts);
+            for (var part : arg) {
+              if (part.isTextual()) identifier(part.textValue());
+              else if (!part.isInt() || part.intValue() < 0 || part.intValue() > 65535)
+                throw new IllegalArgumentException();
+            }
+            paths.put(name,arg);
           } else {
             String variable = identifier(arg.textValue());
             request = request.queryParam(name,s -> value(s,variable));

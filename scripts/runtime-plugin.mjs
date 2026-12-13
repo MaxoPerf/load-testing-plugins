@@ -30,6 +30,13 @@ if (feature === 'correlation') {
     assert.equal(calls[1][2], null);
     assert.throws(() => values.request('POST', url+'#fragment', {id: 'item'}, params, body));
     assert.equal(calls.length, 2);
+    const indexed = factory();
+    indexed.extract({url, body: '[{"items":[{"id":"first"},{"id":"second"}]}]'}, { item: [0,'items',1,'id'] });
+    indexed.request('GET', url, {id:'item'}, params);
+    assert.equal(calls[2][1], url+'?id=second');
+    for (const [body, key] of [['{"0":"not an array"}',0],['["bad"]','0'],['["bad"]',-1],['["bad"]',1]]) {
+      assert.throws(() => factory().extract({url,body}, {item:[key]}));
+    }
   }
   assert.ok(source.length > 200);
   assert.doesNotMatch(source, /MINIPERF_RUNTIME|\/evaluate/);

@@ -62,8 +62,11 @@ export function createCorrelation() {
         if (values.has(name) || !Array.isArray(path) || !path.length || path.length > 16) throw Error();
         let value = data;
         for (const key of path) {
-          if (!value || typeof value !== 'object' || Array.isArray(value) ||
-              typeof key !== 'string' || !Object.prototype.hasOwnProperty.call(value, key)) throw Error();
+          // Avoid JavaScript's implicit coercion between 0 and "0".
+          if (Array.isArray(value)) {
+            if (!Number.isInteger(key) || key < 0 || key > 65535) throw Error();
+          } else if (!value || typeof value !== 'object' || typeof key !== 'string') throw Error();
+          if (!Object.prototype.hasOwnProperty.call(value, key)) throw Error();
           value = value[key];
         }
         if (!fits(value, 4096)) throw Error();

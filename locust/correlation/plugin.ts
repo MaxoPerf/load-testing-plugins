@@ -35,7 +35,11 @@ def extract(response, specs, variables):
                 raise ValueError()
             value = body
             for key in path:
-                if not isinstance(value, dict) or not isinstance(key, str):
+                if isinstance(value, list):
+                    # bool is an int subclass and Python accepts negative indexes.
+                    if type(key) is not int or not 0 <= key <= 65535:
+                        raise ValueError()
+                elif not isinstance(value, dict) or not isinstance(key, str):
                     raise ValueError()
                 value = value[key]
             pending[name] = _value(value)

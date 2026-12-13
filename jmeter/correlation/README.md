@@ -22,7 +22,7 @@ JS
 Suppose `GET /orders/latest` returns the following response.
 
 ```json
-{"order":{"id":"A+B /7"},"region":"west"}
+{"orders":[{"id":"A+B /7"},{"id":"other"}],"region":"west"}
 ```
 
 1. In a JMeter thread group, set the action after a sampler error to
@@ -32,8 +32,11 @@ Suppose `GET /orders/latest` returns the following response.
    `correlation.groovy`, caching enabled and the following **Parameters**.
 
 ```json
-{"orderId":["order","id"],"area":["region"]}
+{"orderId":["orders",0,"id"],"area":["region"]}
 ```
+
+The number `0` selects the first entry in `orders`. This path reads
+`$.orders[0].id`. Quoting the index as `"0"` causes the assertion to fail.
 
 3. In a later HTTP Request in the same thread group and iteration, use this
    **Path** on the same origin. Leave the query out of the Parameters table
@@ -58,9 +61,10 @@ jmeter -n -t orders.jmx -l orders.jtl -j orders.log \
 
 ## Limits and failure behavior
 
-- Parameters map output names to arrays of 1–16 nested JSON object keys.
-  Names and keys match `[A-Za-z_][A-Za-z0-9_]{0,63}`. Array indexes and
-  expressions are unsupported.
+- Each path has 1–16 segments. Strings select object keys. Output names
+  and keys match `[A-Za-z_][A-Za-z0-9_]{0,63}`. Integers select array
+  elements by zero-based index from 0 to 65535. Missing entries, mismatched
+  container types and expressions fail extraction.
 - The response must contain one UTF-8 JSON document up to 32768 bytes, with
   unique object keys. Each selected value must be a nonempty string up to
   4096 UTF-8 bytes.

@@ -29,7 +29,7 @@ export default function () {
     fail('Catalog unavailable');
   }
 
-  values.extract(catalog, { item: ['book', 'id'] });
+  values.extract(catalog, { item: ['books', 0, 'id'] });
   const details = values.request('POST', __ENV.ORIGIN + '/details?format=json',
     { bookId: 'item' }, { tags: { name: 'details' }, headers: { 'Content-Type': 'application/json' } },
     JSON.stringify({ quantity: 2 }));
@@ -58,7 +58,7 @@ const server = createServer(async (req, res) => {
     const id = 'Forest & Sky +' + (++issued);
     pending.add(id);
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    return res.end(JSON.stringify({ book: { id } }));
+    return res.end(JSON.stringify({ books: [{ id }] }));
   }
   let body = '';
   for await (const chunk of req) body += chunk;
@@ -86,10 +86,10 @@ Run the launcher from that directory.
 node --experimental-strip-types run.mjs
 ```
 
-Expect eight application requests, four IDs issued and zero unused. Change the path to `['book', 'missing']` to see extraction fail before the details request. The failed check ends the iteration and the threshold makes k6 exit nonzero.
+Expect eight application requests, four IDs issued and zero unused. Change the path to `['books', 1, 'id']` to see extraction fail before the details request. The failed check ends the iteration and the threshold makes k6 exit nonzero.
 
 ## Use the helper in a test
 
-- `values.extract(response, rules)` maps each variable to an array of 1–16 case-sensitive JSON object keys. Use a complete JSON text response up to 32 KiB. Each selected value must be a nonempty string of at most 4,096 UTF-8 bytes. The helper publishes values together after every path succeeds.
+- `values.extract(response, rules)` maps each variable to a path of 1–16 segments. Use case-sensitive strings for JSON object keys and zero-based integers from 0 to 65,535 for array indices. For example, MiniPerf YAML `$.orders[0].id` becomes `['orders', 0, 'id']` in k6. A string such as `'0'` only matches an object key. A missing index or a type mismatch fails the check. Use a complete JSON text response up to 32 KiB. Each selected value must be a nonempty string of at most 4,096 UTF-8 bytes. The helper publishes values together after every path succeeds.
 - `values.request(method, url, query, params, body)` accepts an optional final body argument. Omit it for a bodyless request. For JSON, pass `JSON.stringify({quantity: 2})` and set `params.headers` to `{"Content-Type": "application/json"}`. Give it a stable `params.tags.name`. Pass `null` for no query bindings, or map new query parameter names to previously captured variables. Use an absolute URL on the same origin. The helper encodes each value once and disables redirects.
 - Keep HTTP debugging and host overrides off. Use public identifiers only. Query parameters may appear in server and proxy logs. Keep the checks threshold enabled so failed bindings fail the run.

@@ -1,4 +1,4 @@
-/** Standalone JSR223 Assertion. Parameters map variables to JSON object paths. */
+/** Standalone JSR223 Assertion. Parameters map variables to JSON paths. */
 export function jmeterCorrelationPlugin(): string {
   return String.raw`import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -40,9 +40,15 @@ try {
         if (!names.add(key)) throw new IOException()
         def node = root
         for (def part : path) {
-            if (!part.isTextual() || !(part.textValue() ==~ /[A-Za-z_]\w{0,63}/) || !node?.isObject())
+            if (part.isTextual() && node?.isObject() && part.textValue() ==~ /[A-Za-z_]\w{0,63}/) {
+                node = node.get(part.textValue())
+            } else if (part.isIntegralNumber() && part.canConvertToInt() && node?.isArray()) {
+                int index = part.intValue()
+                if (index < 0 || index > 65535 || index >= node.size()) throw new IOException()
+                node = node.get(index)
+            } else {
                 throw new IOException()
-            node = node.get(part.textValue())
+            }
         }
         if (!node?.isTextual()) throw new IOException()
         String value = node.textValue()

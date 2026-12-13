@@ -33,7 +33,7 @@ createServer((req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1');
   if (url.pathname === '/book') {
     res.writeHead(200, {'Content-Type': 'application/json'});
-    return res.end(JSON.stringify({ result: { id } }));
+    return res.end(JSON.stringify({ editions: [{ id }] }));
   }
   const ok = url.pathname === '/price' && url.searchParams.get('bookId') === id;
   res.writeHead(ok ? 200 : 400).end();
@@ -59,7 +59,7 @@ class Reader(HttpUser):
             if response.status_code != 200:
                 response.failure("Book lookup failed")
                 return
-            extract(response, {"book": ["result", "id"]}, variables)
+            extract(response, {"book": ["editions", 0, "id"]}, variables)
             response.success()
 
         with self.client.get("/price", name="price", catch_response=True,
@@ -75,16 +75,19 @@ class Reader(HttpUser):
 locust -f locustfile.py --headless -u 2 -r 2 -t 5s --only-summary --host http://127.0.0.1:8787
 ```
 
-Expect successful samples named `book` and `price`. Change the final path
-key from `id` to `missing` in the extraction and rerun. The book request
-fails and Locust skips the price lookup. Stop the service with Ctrl+C.
+Expect successful samples named `book` and `price`. Change the index from
+`0` to `1` in the extraction and rerun. The only edition is at index zero. The book
+request fails and Locust skips the price lookup. Stop the service with Ctrl+C.
 
 ## Contract
 
 - Call `extract(response, specs, variables)` inside a `catch_response=True`
-  block after checking status. Each variable maps to a list of 1–16 nested
-  object keys. The response must be UTF-8 JSON up to 32 KiB with unique
-  object keys. Each result must be a string of 1–4096 UTF-8 bytes.
+  block after checking status. Each variable maps to a path of 1–16 segments.
+  Use string keys for objects and zero-based integers from 0 to 65535 for
+  arrays. For example, `["orders", 0, "id"]` reads `$.orders[0].id`.
+  Missing keys, out-of-range indexes and mismatched types fail extraction.
+  The response must be UTF-8 JSON up to 32 KiB with unique object keys.
+  Each result must be a string of 1–4096 UTF-8 bytes.
 - Extraction commits all requested values together. Failure records a generic
   request error and raises Locust's `RescheduleTask`. Let Locust handle it.
 - `query(mapping, variables)` maps parameter names to previously extracted
