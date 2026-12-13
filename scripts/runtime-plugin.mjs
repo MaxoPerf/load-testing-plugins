@@ -1,3 +1,4 @@
+import {runInNewContext} from 'node:vm';
 import assert from 'node:assert/strict';
 import {writeFileSync} from 'node:fs';
 const [mode, engine, file, , feature] = process.argv.slice(2);
@@ -7,6 +8,29 @@ if (feature === 'correlation') {
   const generate = mod[engine + 'CorrelationPlugin'];
   source = generate();
   assert.equal(source, generate());
+  if (engine === 'k6') {
+    // Exercise the generated helper with a recording transport inside the offline build.
+    const calls = [];
+    const factory = runInNewContext(source.replace(/^import .*;$/gm, '').replace('export function', 'function')
+      + '\ncreateCorrelation', {
+      http: { request: (...args) => calls.push(args) },
+      exec: { test: { options: {} } }, check: () => false,
+      fail: () => { throw Error('Rejected request'); },
+    });
+    const values = factory();
+    const url = 'https://example.test/books';
+    const params = { tags: { name: 'book' }, headers: { 'Content-Type': 'application/json' } };
+    values.extract({url, body: '{"id":"a + b"}'}, { item: ['id'] });
+    const body = JSON.stringify({quantity: 2});
+    values.request('POST', url, {id: 'item'}, params, body);
+    assert.deepEqual(calls[0].slice(0, 3), ['POST', url+'?id=a%20%2B%20b', body]);
+    assert.equal(calls[0][3].headers, params.headers);
+    assert.equal(calls[0][3].redirects, 0);
+    values.request('GET', url, null, params);
+    assert.equal(calls[1][2], null);
+    assert.throws(() => values.request('POST', url+'#fragment', {id: 'item'}, params, body));
+    assert.equal(calls.length, 2);
+  }
   assert.ok(source.length > 200);
   assert.doesNotMatch(source, /MINIPERF_RUNTIME|\/evaluate/);
   assert.match(source, engine === 'locust' ? /def extract\(response, specs, variables\)/ : /[Cc]orrelation/);

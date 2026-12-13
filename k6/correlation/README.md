@@ -30,15 +30,16 @@ export default function () {
   }
 
   values.extract(catalog, { item: ['book', 'id'] });
-  const details = values.request('GET', __ENV.ORIGIN + '/details?format=json',
-    { bookId: 'item' }, { tags: { name: 'details' } });
+  const details = values.request('POST', __ENV.ORIGIN + '/details?format=json',
+    { bookId: 'item' }, { tags: { name: 'details' }, headers: { 'Content-Type': 'application/json' } },
+    JSON.stringify({ quantity: 2 }));
   if (!check(details, { 'book found': r => r.status === 200 })) {
     fail('Book lookup failed');
   }
 }
 ```
 
-Save the fixture and launcher as `run.mjs`. The ID contains spaces, an ampersand and a plus sign. The server checks that each lookup preserves the ID and the existing `format` parameter.
+Save the fixture and launcher as `run.mjs`. The ID contains spaces, an ampersand and a plus sign. The server checks that each lookup preserves the ID, the existing `format` parameter and the JSON request body.
 
 ```js
 import { execFile } from 'node:child_process';
@@ -51,7 +52,7 @@ import { k6CorrelationPlugin } from './plugin.ts';
 await writeFile('correlation.js', k6CorrelationPlugin());
 let issued = 0;
 const pending = new Set();
-const server = createServer((req, res) => {
+const server = createServer(async (req, res) => {
   const { pathname, searchParams } = new URL(req.url, 'http://127.0.0.1');
   if (pathname === '/catalog') {
     const id = 'Forest & Sky +' + (++issued);
@@ -59,7 +60,10 @@ const server = createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify({ book: { id } }));
   }
-  const found = pathname === '/details' && searchParams.get('format') === 'json'
+  let body = '';
+  for await (const chunk of req) body += chunk;
+  const found = req.method === 'POST' && req.headers['content-type'] === 'application/json'
+    && body === JSON.stringify({ quantity: 2 }) && pathname === '/details' && searchParams.get('format') === 'json'
     && pending.delete(searchParams.get('bookId'));
   res.writeHead(found ? 200 : 404).end();
 });

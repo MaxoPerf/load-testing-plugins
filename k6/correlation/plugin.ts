@@ -76,7 +76,7 @@ export function createCorrelation() {
 
   function request(method, url, query, params, body = null) {
     try {
-      if (!params.tags.name) throw Error();
+      if (!params.tags.name || typeof url !== 'string' || url.includes('#')) throw Error();
       if (query) {
         const target = origin(url);
         const pairs = Object.entries(query).map(([key, name]) => {
