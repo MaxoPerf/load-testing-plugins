@@ -1,6 +1,6 @@
-# Per-user JSON correlation for Apache JMeter
+# Per-user JSON and response header correlation for Apache JMeter
 
-Use a JSON string from one HTTP response in a later request's query. Each
+Use a JSON string or public response header from one HTTP response in a later request's query. Each
 thread owns its values. The first extraction in each thread iteration clears
 that thread's previous outputs. The Groovy assertion works without a model,
 API key or runtime bridge.
@@ -59,18 +59,45 @@ jmeter -n -t orders.jmx -l orders.jtl -j orders.log \
   -Jjmeter.save.saveservice.response_data.on_error=false
 ```
 
+## Capture an ID from a response header
+
+If the response includes `X-Order-Id: A+B/7`, set the assertion's
+**Parameters** to the following mapping. Use the lowercase field name in the
+mapping. Response matching ignores case.
+
+```json
+{"orderId":{"header":"x-order-id"}}
+```
+
+This works even with an empty body. In the next request, set **Path** to
+`/orders/details?id=${mp_query_value_orderId}`. JMeter sends
+`/orders/details?id=A%2BB%2F7`.
+
+To combine that header with the JSON region from the first example, use
+one assertion with these **Parameters**.
+
+```json
+{"orderId":{"header":"x-order-id"},"area":["region"]}
+```
+
+Both values must pass validation before either becomes available.
+
 ## Limits and failure behavior
 
 - Each path has 1–16 segments. Strings select object keys. Output names
   and keys match `[A-Za-z_][A-Za-z0-9_]{0,63}`. Integers select array
   elements by zero-based index from 0 to 65535. Missing entries, mismatched
   container types and expressions fail extraction.
-- The response must contain one UTF-8 JSON document up to 32768 bytes, with
+- Header names in the mapping must match `^x-(?:[a-z][a-z0-9]{0,30}-){1,3}id$`.
+  The response must have exactly one matching field with 1–4096 visible
+  ASCII characters. Spaces, commas, missing fields and duplicates fail the assertion.
+- If any rule reads JSON, the body must contain one UTF-8 JSON document up to 32768 bytes, with
   unique object keys. Each selected value must be a nonempty string up to
   4096 UTF-8 bytes.
-- Extraction publishes the encoded values only after every path succeeds.
+- Extraction publishes the encoded values only after every rule succeeds.
   On failure the assertion marks the sample failed, reports
-  `MiniPerf JSON correlation failed` and skips the rest of that iteration.
+  `MiniPerf header correlation failed` or `MiniPerf JSON correlation failed`
+  and skips the rest of that iteration.
   Check the JTL for failed samples even when JMeter exits successfully.
 - Use only public test values. The assertion omits values from errors, but
   query strings can appear in application access logs and JMeter listeners.

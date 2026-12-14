@@ -2,6 +2,7 @@
 export function gatlingCorrelationPlugin():string {
   return String.raw`import static io.gatling.javaapi.core.CoreDsl.bodyBytes;
 import io.gatling.javaapi.core.Session;
+import io.gatling.http.response.Response;
 import io.gatling.javaapi.http.HttpRequestActionBuilder;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -37,16 +38,28 @@ public final class MiniPerfCorrelation {
     return state.values.get(name);
   }
 
-  private static boolean capture(byte[] body, Session session, Map<String,JsonNode> paths) {
+  private static boolean capture(Response response, Session session, Map<String,JsonNode> paths) {
     MiniPerfCorrelation state = session.get(KEY);
     if (state == null) return false;
     state.values.keySet().removeAll(paths.keySet());
-    if (body.length > 32768) return false;
     try {
-      String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(body)).toString();
-      JsonNode root = JSON.readTree(text);
+      JsonNode root = null;
       var next = new HashMap<String,String>();
       for (var entry : paths.entrySet()) {
+        if (entry.getValue().isObject()) {
+          var headers = response.headers().getAll(entry.getValue().get("header").textValue());
+          if (headers.size() != 1) return false;
+          String raw = headers.get(0);
+          if (raw.isEmpty() || raw.length() > 4096 ||
+              raw.chars().anyMatch(c -> c < 33 || c > 126 || c == ',')) return false;
+          next.put(entry.getKey(),raw);
+          continue;
+        }
+        if (root == null) {
+          if (response.body().length() > 32768) return false;
+          String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(response.body().bytes())).toString();
+          root = JSON.readTree(text);
+        }
         JsonNode node = root;
         for (JsonNode part : entry.getValue()) {
           // Jackson's typed accessors never coerce a numeric index to an object key.
@@ -80,7 +93,13 @@ public final class MiniPerfCorrelation {
           var field = fields.next();
           String name = identifier(field.getKey());
           JsonNode arg = field.getValue();
-          if (extract) {
+          if (extract && arg.isObject()) {
+            JsonNode header = arg.path("header");
+            if (arg.size() != 1 || !header.isTextual() ||
+                !header.textValue().matches("x-(?:[a-z][a-z0-9]{0,30}-){1,3}id"))
+              throw new IllegalArgumentException();
+            paths.put(name,arg);
+          } else if (extract) {
             if (!arg.isArray() || arg.size() < 1 || arg.size() > 16) throw new IllegalArgumentException();
             for (var part : arg) {
               if (part.isTextual()) identifier(part.textValue());
@@ -98,8 +117,10 @@ public final class MiniPerfCorrelation {
       throw new IllegalArgumentException("Invalid correlation bindings");
     }
     if (paths.isEmpty()) return request;
-    return request.check(bodyBytes().transformWithSession((body,s) -> capture(body,s,paths))
-        .is(true).name("miniperf authored assertion (correlation)"));
+    // checkIf exposes headers alongside the body. The byte check requests body
+    // retention and reports a constant failure without disclosing any values.
+    return request.checkIf((response,s) -> !capture(response,s,paths))
+        .then(bodyBytes().transform(ignored -> false).is(true).name("miniperf authored assertion (correlation)"));
   }
 }
 `;

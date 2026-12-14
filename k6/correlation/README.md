@@ -1,6 +1,6 @@
-# Reuse a JSON response value in k6
+# Reuse JSON values and response headers in k6
 
-A catalog returns a different book ID on each visit. Use `createCorrelation()` inside the k6 iteration to capture that ID and pass it to the next request. Each virtual user starts each iteration with an empty set of values. This JavaScript module works with stock k6 and runs without an evaluator, credentials or a model.
+A catalog returns a book ID in JSON and an edition ID in the `X-Edition-Id` header. Use `createCorrelation()` inside the k6 iteration to capture both IDs and pass them to the next request. Each virtual user starts each iteration with an empty set of values. This JavaScript module works with stock k6 and runs without an evaluator, credentials or a model.
 
 ## Run a loopback example
 
@@ -29,9 +29,12 @@ export default function () {
     fail('Catalog unavailable');
   }
 
-  values.extract(catalog, { item: ['books', 0, 'id'] });
+  values.extract(catalog, {
+    item: ['books', 0, 'id'],
+    edition: { header: 'x-edition-id' },
+  });
   const details = values.request('POST', __ENV.ORIGIN + '/details?format=json',
-    { bookId: 'item' }, { tags: { name: 'details' }, headers: { 'Content-Type': 'application/json' } },
+    { bookId: 'item', editionId: 'edition' }, { tags: { name: 'details' }, headers: { 'Content-Type': 'application/json' } },
     JSON.stringify({ quantity: 2 }));
   if (!check(details, { 'book found': r => r.status === 200 })) {
     fail('Book lookup failed');
@@ -39,7 +42,7 @@ export default function () {
 }
 ```
 
-Save the fixture and launcher as `run.mjs`. The ID contains spaces, an ampersand and a plus sign. The server checks that each lookup preserves the ID, the existing `format` parameter and the JSON request body.
+Save the fixture and launcher as `run.mjs`. The book ID contains spaces, an ampersand and a plus sign. The server checks that each lookup preserves the ID, the existing `format` parameter and the JSON request body.
 
 ```js
 import { execFile } from 'node:child_process';
@@ -57,14 +60,14 @@ const server = createServer(async (req, res) => {
   if (pathname === '/catalog') {
     const id = 'Forest & Sky +' + (++issued);
     pending.add(id);
-    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.writeHead(200, { 'Content-Type': 'application/json', 'X-Edition-Id': 'print+2' });
     return res.end(JSON.stringify({ books: [{ id }] }));
   }
   let body = '';
   for await (const chunk of req) body += chunk;
   const found = req.method === 'POST' && req.headers['content-type'] === 'application/json'
     && body === JSON.stringify({ quantity: 2 }) && pathname === '/details' && searchParams.get('format') === 'json'
-    && pending.delete(searchParams.get('bookId'));
+    && searchParams.get('editionId') === 'print+2' && pending.delete(searchParams.get('bookId'));
   res.writeHead(found ? 200 : 404).end();
 });
 server.listen(0, '127.0.0.1');
@@ -90,6 +93,8 @@ Expect eight application requests, four IDs issued and zero unused. Change the p
 
 ## Use the helper in a test
 
-- `values.extract(response, rules)` maps each variable to a path of 1–16 segments. Use case-sensitive strings for JSON object keys and zero-based integers from 0 to 65,535 for array indices. For example, MiniPerf YAML `$.orders[0].id` becomes `['orders', 0, 'id']` in k6. A string such as `'0'` only matches an object key. A missing index or a type mismatch fails the check. Use a complete JSON text response up to 32 KiB. Each selected value must be a nonempty string of at most 4,096 UTF-8 bytes. The helper publishes values together after every path succeeds.
+- Map each variable in `values.extract(response, rules)` to a JSON path or a response header. For a header-only response use `values.extract(response, { order: { header: 'x-order-id' } })`. The plugin skips body parsing in this case.
+- Use a lowercase header name matching `^x-(?:[a-z][a-z0-9]{0,30}-){1,3}id$`. The response must have exactly one matching field, ignoring case. Use 1–4,096 visible ASCII characters with no spaces or commas. Missing, repeated and comma-joined values fail the check.
+- JSON paths have 1–16 segments. Use case-sensitive strings for JSON object keys and zero-based integers from 0 to 65,535 for array indices. For example, MiniPerf YAML `$.orders[0].id` becomes `['orders', 0, 'id']` in k6. A string such as `'0'` only matches an object key. A missing index or a type mismatch fails the check. Use a complete JSON text response up to 32 KiB. Each selected value must be a nonempty string of at most 4,096 UTF-8 bytes. The helper publishes all values together after every rule succeeds. Use a new variable name for each capture. Extraction failure clears the iteration’s bindings and ends the iteration.
 - `values.request(method, url, query, params, body)` accepts an optional final body argument. Omit it for a bodyless request. For JSON, pass `JSON.stringify({quantity: 2})` and set `params.headers` to `{"Content-Type": "application/json"}`. Give it a stable `params.tags.name`. Pass `null` for no query bindings, or map new query parameter names to previously captured variables. Use an absolute URL on the same origin. The helper encodes each value once and disables redirects.
 - Keep HTTP debugging and host overrides off. Use public identifiers only. Query parameters may appear in server and proxy logs. Keep the checks threshold enabled so failed bindings fail the run.

@@ -47,6 +47,18 @@ function parse(text) {
   return data;
 }
 
+function readHeader(headers, rule) {
+  if (!rule || typeof rule !== 'object' || Object.keys(rule).length !== 1 ||
+      !Object.prototype.hasOwnProperty.call(rule, 'header') || typeof rule.header !== 'string' ||
+      !/^x-(?:[a-z][a-z0-9]{0,30}-){1,3}id$/.test(rule.header)) throw Error();
+  // k6 joins repeated response fields with a comma. Reject joined values too.
+  const matches = Object.keys(headers).filter(key => key.toLowerCase() === rule.header);
+  if (matches.length !== 1) throw Error();
+  const value = headers[matches[0]];
+  if (typeof value !== 'string' || !/^[\x21-\x2b\x2d-\x7e]{1,4096}$/.test(value)) throw Error();
+  return value;
+}
+
 export function createCorrelation() {
   const settings = exec.test.options;
   if (settings.httpDebug || settings.hosts) exec.test.abort('Unsafe k6 correlation settings');
@@ -54,12 +66,20 @@ export function createCorrelation() {
 
   function extract(response, rules) {
     try {
-      if (!fits(response.body, 32768)) throw Error();
       const source = origin(response.url);
-      const data = parse(response.body);
+      let data;
+      if (Object.values(rules).some(Array.isArray)) {
+        if (!fits(response.body, 32768)) throw Error();
+        data = parse(response.body);
+      }
       const pending = new Map();
       for (const [name, path] of Object.entries(rules)) {
-        if (values.has(name) || !Array.isArray(path) || !path.length || path.length > 16) throw Error();
+        if (values.has(name)) throw Error();
+        if (!Array.isArray(path)) {
+          pending.set(name, { source, encoded: encodeURIComponent(readHeader(response.headers, path)) });
+          continue;
+        }
+        if (!path.length || path.length > 16) throw Error();
         let value = data;
         for (const key of path) {
           // Avoid JavaScript's implicit coercion between 0 and "0".
@@ -74,7 +94,10 @@ export function createCorrelation() {
       }
       if (!pending.size) throw Error();
       pending.forEach((value, name) => values.set(name, value));
-    } catch { reject(); }
+    } catch {
+      values.clear();
+      reject();
+    }
   }
 
   function request(method, url, query, params, body = null) {

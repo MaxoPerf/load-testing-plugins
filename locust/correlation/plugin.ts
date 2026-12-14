@@ -1,6 +1,7 @@
 /** A standalone Python module for Locust HttpUser tasks. */
 export function locustCorrelationPlugin():string {
   return String.raw`import json
+import re
 from locust.exception import RescheduleTask
 
 
@@ -21,16 +22,39 @@ def _value(value):
     return value
 
 
+def _header(response, rule):
+    name = rule.get("header")
+    if len(rule) != 1 or not re.fullmatch(r"x-(?:[a-z][a-z0-9]{0,30}-){1,3}id", name):
+        raise ValueError()
+    # Requests joins repeated headers with commas. Check raw lines too when available.
+    raw = getattr(getattr(response, "raw", None), "headers", None)
+    if hasattr(raw, "getlist"):
+        values = raw.getlist(name)
+    else:
+        values = [v for k, v in response.headers.items() if k.lower() == name]
+    if len(values) != 1 or not re.fullmatch(r"[\x21-\x2b\x2d-\x7e]{1,4096}", values[0]):
+        raise ValueError()
+    return values[0]
+
+
 def extract(response, specs, variables):
     """Call inside catch_response=True. Commit all values together or end the task."""
     try:
-        raw = response.content
-        if not isinstance(raw, bytes) or len(raw) > 32768:
+        if not specs:
             raise ValueError()
-        body = json.loads(raw.decode("utf-8"), object_pairs_hook=_object,
-                          parse_constant=_invalid_constant)
+        if any(isinstance(rule, list) for rule in specs.values()):
+            raw = response.content
+            if not isinstance(raw, bytes) or len(raw) > 32768:
+                raise ValueError()
+            body = json.loads(raw.decode("utf-8"), object_pairs_hook=_object,
+                              parse_constant=_invalid_constant)
         pending = {}
         for name, path in specs.items():
+            if name in variables:
+                raise ValueError()
+            if isinstance(path, dict):
+                pending[name] = _header(response, path)
+                continue
             if not isinstance(path, list) or not 1 <= len(path) <= 16:
                 raise ValueError()
             value = body
@@ -45,7 +69,8 @@ def extract(response, specs, variables):
             pending[name] = _value(value)
         variables.update(pending)
     except Exception:
-        response.failure("MiniPerf JSON extraction failed")
+        variables.clear()
+        response.failure("MiniPerf extraction failed")
         raise RescheduleTask() from None
 
 

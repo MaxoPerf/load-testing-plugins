@@ -1,6 +1,6 @@
 # Gatling response correlation
 
-Use a JSON string from one response as a query parameter in a later request. Each virtual user starts each iteration with an empty set of variables. This helper needs no AI service or credentials.
+Use a public response header or a JSON string as a query parameter in a later request. Each virtual user starts each iteration with an empty set of variables. This helper needs no AI service or credentials.
 
 ## Prepare the helper
 
@@ -56,10 +56,35 @@ java -Dgatling.data.enableAnalytics=false -Dlogback.configurationFile=logback.xm
 
 A successful run records eight requests across two users and two iterations. Return an empty ID once to verify that the extraction check fails, the dependent lookup is skipped and the simulation exits unsuccessfully even if the next iteration succeeds.
 
+## Capture a response header
+
+If the service returns `X-Order-Id: order-123`, replace the `issue` binding above with the following code. The same lookup sends `orderId=order-123`. Header-only extraction skips JSON parsing and works with an empty response body.
+
+```java
+var issue = MiniPerfCorrelation.bind(
+    http("Issue").get("/issue").check(status().is(200)),
+    "{\"extract\":{\"ticket\":{\"header\":\"x-order-id\"}}}");
+```
+
+To capture both a response header and a JSON value, pass this JSON as the bindings string to `bind`.
+
+```json
+{
+  "extract": {
+    "ticket": { "header": "x-order-id" },
+    "item": ["orders", 0, "id"]
+  }
+}
+```
+
+The check publishes both variables together. If either extraction fails, both variables are cleared and the failure block skips the dependent lookup.
+
 ## Binding rules
 
-- `extract` maps each variable to a path of 1–16 segments. Use a string for an object key and an integer from 0 to 65,535 for a zero-based array index. Variable names, keys and query parameter names must match `[a-zA-Z_][a-zA-Z0-9_]{0,63}`.
+- `extract` maps each variable to a header object or a JSON path.
+- For headers, specify only `header` with a lowercase public ID name matching `^x-(?:[a-z][a-z0-9]{0,30}-){1,3}id$`. Matching response names are case-insensitive. Exactly one value must be present, containing 1–4,096 visible ASCII characters with no spaces or commas. Missing or duplicate headers fail the check.
+- JSON paths contain 1–16 segments. Use a string for an object key and an integer from 0 to 65,535 for a zero-based array index. Variable names, keys and query parameter names must match `[a-zA-Z_][a-zA-Z0-9_]{0,63}`.
 - `["orders",0,"id"]` reads the first order’s ID, equivalent to `$.orders[0].id` in MiniPerf YAML. An empty array, an out-of-range index or an object with a `"0"` key in place of an array fails extraction.
-- The source body must be a single UTF-8 JSON document up to 32,768 bytes with unique object keys. Each extracted value must be a string of 1–4,096 UTF-8 bytes. A failed extraction discards all the targeted variables.
+- For JSON extraction, the source body must be a single UTF-8 JSON document up to 32,768 bytes with unique object keys. Each extracted value must be a string of 1–4,096 UTF-8 bytes. A failed extraction discards all the targeted variables.
 - `query` maps each parameter to a previously captured variable. Gatling encodes the value. Keep URL encoding enabled, use trusted destinations and avoid redirects.
 - Keep the reset before the failure block and keep the global assertions. Reserve the session key `__miniperf_correlation` for the helper.
