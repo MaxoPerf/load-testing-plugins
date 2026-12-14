@@ -1,4 +1,4 @@
-# Reuse JSON values, headers and redirect parameters in Locust
+# Reuse response values in Locust
 
 Extract public identifiers from an API response and pass them to the next HTTP
 request as encoded query parameters. Each task creates its own variables.
@@ -92,11 +92,41 @@ it once for the price query. Change the index from
 `0` to `1` in the extraction and rerun. The only edition is at index zero. The book
 request fails and Locust skips the price lookup. Stop the service with Ctrl+C.
 
+## Read form or plain text responses
+
+The same task can capture a book ID from a URL-encoded response or a line
+of plain text. Try either row in the example above. Replace the server’s
+`Content-Type` and `res.end(...)` body, then change the `"book"` rule in
+`extract`. Keep the header and redirect rules. Both examples capture the
+same book ID, including its spaces, literal plus and ampersand.
+
+| Response Content-Type | JavaScript body passed to `res.end` | Python rule |
+| --- | --- | --- |
+| `application/x-www-form-urlencoded` | `'bookId=edition+%2B+paperback+%26+2%2F3&sku=red'` | `"book": {"form": "bookId"}` |
+| `text/plain` | `'bookId=edition + paperback & 2/3\r\nsku=red\n'` | `"book": {"text": "bookId"}` |
+
+Both selectors require exactly one matching `Content-Type` header. Media
+types ignore case and may include parameters such as `; charset=utf-8`.
+Missing, repeated or comma-joined headers fail extraction. The body must
+contain 1–32,768 ASCII bytes and 1–128 `key=value` pairs. Only the first
+equals sign separates each pair. Use literal field names matching
+`[A-Za-z_][A-Za-z0-9_]{0,63}`. Selection is case-sensitive. Duplicate keys
+in any casing fail extraction. Every resulting value must contain 1–4,096
+printable ASCII characters, including spaces.
+
+- **Form** reads URL-encoded data. Separate pairs with `&`. Raw spaces
+  and line breaks fail. Use `+` for a space, `%2B` for a plus and `%26`
+  for an ampersand. The plugin decodes values once. Malformed escapes
+  anywhere in the body fail the capture.
+- **Text** reads one pair per line with LF or CRLF endings and an optional
+  final newline. Spaces, `+`, `%` and `&` are literal. Empty lines and
+  lone carriage returns fail extraction.
+
 ## Contract
 
 - Call `extract(response, specs, variables)` inside a `catch_response=True`
-  block after checking status. Map each variable to a JSON path, a response
-  header or a query field from `Location`.
+  block after checking status. Each variable selects a JSON path, form field,
+  plain text field, response header or query field from `Location`.
   For a header-only response use
   `extract(response, {"order": {"header": "x-order-id"}}, variables)`.
   The plugin skips body parsing in this case.

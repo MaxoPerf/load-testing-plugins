@@ -1,4 +1,4 @@
-# Reuse JSON values, headers and redirect parameters in k6
+# Reuse response values in k6
 
 A catalog returns a book ID in JSON, an edition ID in the `X-Edition-Id` header and an order ID in a redirect URL. Use `createCorrelation()` to capture all three and send them to a details endpoint without following the redirect. Each virtual user starts each iteration with an empty set of values. This JavaScript module works with stock k6 and runs without an evaluator, credentials or a model.
 
@@ -98,9 +98,35 @@ node --experimental-strip-types run.mjs
 
 Expect eight application requests, four IDs issued and zero unused. Add `&ORDERID=second` to the fixture’s `Location` value to see extraction fail before the details request. The failed check ends the iteration and the threshold makes k6 exit nonzero.
 
+## Read a form or plain-text response
+
+Try either variation with the same loopback example. Keep `responseType: 'text'`, the redirect status check, both header selectors and the details request. Replace the `item` line in `main.js` and the response’s `Content-Type` and `res.end` in `run.mjs` as shown below. Run the launcher again and expect the same four successful lookups.
+
+### URL-encoded form
+
+Use `item: { form: 'bookId' },` and set `Content-Type` to `application/x-www-form-urlencoded`. Return the form fields as the response body.
+
+```js
+return res.end('bookId=' + encodeURIComponent(id) + '&sku=red');
+```
+
+The helper splits on `&`, converts `+` to a space and decodes percent escapes once. Use `%2B` for a literal plus and `%26` for a literal ampersand. The raw body must contain only visible ASCII without spaces.
+
+### Plain text
+
+Use `item: { text: 'bookId' },` and set `Content-Type` to `text/plain; charset=UTF-8`. Return one field per line.
+
+```js
+return res.end('bookId=' + id + '\r\nsku=red\n');
+```
+
+Separate lines with LF or CRLF and optionally end with one newline. Spaces, plus signs, percent signs and ampersands are literal. Blank lines and stray carriage returns fail extraction.
+
+Both formats require one matching `Content-Type` header and 1–32,768 ASCII bytes. Use 1–128 `name=value` fields with names matching `[A-Za-z_][A-Za-z0-9_]{0,63}`. The first `=` separates the name and value. Match names exactly and keep them unique ignoring case. Every value must contain 1–4,096 printable ASCII characters after decoding. Try replacing `sku=red` with `sku=` to see an unselected field fail the entire capture.
+
 ## Use the helper in a test
 
-- Map each variable in `values.extract(response, rules)` to a JSON path, a response header or a query field in `Location`. For a header-only response use `values.extract(response, { order: { header: 'x-order-id' } })`. The plugin skips body parsing in this case.
+- Map each variable in `values.extract(response, rules)` to a JSON path, a form field, a text field, a response header or a query field in `Location`. For a header-only response use `values.extract(response, { order: { header: 'x-order-id' } })`. The plugin skips body parsing in this case.
 - Use a lowercase header name matching `^x-(?:[a-z][a-z0-9]{0,30}-){1,3}id$`. The response must have exactly one matching field, ignoring case. Use 1–4,096 visible ASCII characters with no spaces or commas. Missing, repeated and comma-joined values fail the check.
 - Check the exact redirect status (301, 302, 303, 307 or 308) before calling `values.extract(response, { order: { location: 'orderId' } })`. The selector is case-sensitive. Supply a single `Location` header of 1–4,096 visible ASCII characters without spaces, commas, fragments or backslashes. Use a relative reference or an absolute HTTP(S) URL on the original origin. Network paths starting with `//` and credentials are rejected.
 - Use 1–128 `name=value` pairs separated by `&`. Names must match `[A-Za-z_][A-Za-z0-9_]{0,63}` and be unique ignoring case. The helper decodes each value once, converting `+` to a space and `%2B` to a literal plus sign. All values must decode to nonempty printable ASCII, even those you do not select.

@@ -1,6 +1,7 @@
-# Per-user JSON, header and redirect correlation for Apache JMeter
+# Per-user response correlation for Apache JMeter
 
-Use a JSON string, public response header or redirect query value in a later request's query. Each
+Capture a public value from a JSON, form or text response, a header, or a redirect
+query. Reuse it in a later request's query. Each
 thread owns its values. The first extraction in each thread iteration clears
 that thread's previous outputs. The Groovy assertion works without a model,
 API key or runtime bridge.
@@ -58,6 +59,49 @@ jmeter -n -t orders.jmx -l orders.jtl -j orders.log \
   -Jjmeter.save.saveservice.response_data=false \
   -Jjmeter.save.saveservice.response_data.on_error=false
 ```
+
+## Capture a field from a form or text response
+
+Choose the selector that matches the producer's response `Content-Type`.
+For `application/x-www-form-urlencoded`, suppose the response body is
+`orderId=A%2B%26%3D+%25&sku=red`. Use these JSR223 **Parameters**.
+
+```json
+{"order":{"form":"orderId"}}
+```
+
+For `text/plain`, the equivalent body has one field per line.
+
+```text
+orderId=A+&= %
+sku=red
+```
+
+Use these **Parameters** for that response.
+
+```json
+{"order":{"text":"orderId"}}
+```
+
+Both examples extract `A+&= %`. Set the next request's **Path** to
+`/consume?id=${mp_query_value_order}`. It sends `/consume?id=A%2B%26%3D%20%25`.
+
+- Form bodies contain visible ASCII with pairs separated by `&`. Percent
+  escapes decode once and `+` becomes a space. Encode a literal plus as
+  `%2B`. The plugin does not parse HTML forms.
+- Text bodies use LF or CRLF. One final newline is optional. Spaces, plus
+  signs, ampersands and percent signs remain literal. Blank lines and stray
+  carriage returns fail extraction.
+- Both formats require a single matching `Content-Type` header. Media type
+  matching ignores case and parameters. Commas and duplicate headers fail.
+  The body must contain 1–32768 ASCII bytes and 1–128 pairs. Each pair
+  splits at the first `=`. Field names match `[A-Za-z_][A-Za-z0-9_]{0,63}`.
+  Select the exact spelling. Repeated names fail even if their case differs.
+  Every decoded value must contain 1–4096 printable ASCII characters.
+- You can capture multiple fields and headers together. For example, with
+  the form above and an `X-Order-Id` header, use
+  `{"order":{"form":"orderId"},"ref":{"header":"x-order-id"}}`.
+  A malformed field anywhere in the body fails the entire capture.
 
 ## Capture an ID from a response header
 
@@ -130,7 +174,8 @@ request goes to `/consume?id=A%2B%26%3D%20%25`. No request goes to `/done`.
   4096 UTF-8 bytes.
 - Extraction publishes the encoded values only after every rule succeeds.
   On failure the assertion marks the sample failed, reports
-  `MiniPerf header correlation failed` or `MiniPerf JSON correlation failed`
+  `MiniPerf body correlation failed`, `MiniPerf header correlation failed`
+  or `MiniPerf JSON correlation failed`
   and skips the rest of that iteration.
   Check the JTL for failed samples even when JMeter exits successfully.
 - Use only public test values. The assertion omits values from errors, but

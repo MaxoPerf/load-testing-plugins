@@ -93,3 +93,33 @@ fragments, backslashes and raw commas. Use up to 128 distinct ASCII identifier
 keys and printable query values. Duplicate fields or names, missing values
 and invalid encoding stop dependent traffic. The model reviews the selector
 name. Replay uses fresh values from each user's own response.
+
+## Reuse response body fields
+
+A form response containing `orderId=A%2B1` and a plain text response containing
+`sku=B+1` provide the values `A+1` and `B+1` for the lookup below.
+
+```yaml
+# A form decodes percent escapes and treats a bare plus as space.
+- request:
+    url: https://shop.example/issue
+    status: 200
+    extract: {order: {form: orderId}}
+# A text response preserves literal plus signs and percent characters.
+- request:
+    url: https://shop.example/catalog
+    status: 200
+    extract: {book: {text: sku}}
+- request:
+    url: https://shop.example/check
+    status: 200
+    query: {ref: '${order}', item: '${book}'}
+```
+
+Record `Content-Type` in `responseHeaders` for discovery. Use
+`application/x-www-form-urlencoded` for forms or `text/plain` with one
+`key=value` pair per line for text. Select one body format per response.
+Use exact public identifier names. At most 128 pairs fit in a 32 KiB ASCII
+body. Values must be 1–4096 printable ASCII characters after decoding.
+An invalid pair, duplicate key ignoring case or ambiguous content type
+stops dependent requests. Never send secrets in query strings.

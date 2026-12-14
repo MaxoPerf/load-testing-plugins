@@ -1,6 +1,6 @@
 # Gatling response correlation
 
-Use a public response header, a redirect query field or a JSON string as a query parameter in a later request. Each virtual user starts each iteration with an empty set of variables. This helper needs no AI service or credentials.
+Use a public field from a response body, header or redirect query as a query parameter in a later request. Each virtual user starts each iteration with an empty set of variables. This helper needs no AI service or credentials.
 
 ## Prepare the helper
 
@@ -95,9 +95,38 @@ The case-sensitive selector reads the decoded value `A+&= %`. Gatling encodes it
 - Use a relative path, a query alone or an absolute HTTP or HTTPS URL with the same scheme, host and effective port as the request. Network paths starting with `//` and credentials are rejected.
 - The query must contain 1–128 `name=value` pairs separated by `&`. Names follow the identifier rule below and must be unique ignoring case. Every value must decode to 1–4,096 printable ASCII characters. Encode a literal plus as `%2B` because `+` decodes to a space. Invalid escapes or a missing selected field fail extraction.
 
+## Capture a form or text field
+
+For an `application/x-www-form-urlencoded` response containing `orderId=A%2B%26%3D+%25&sku=red`, replace the `issue` binding with this code. The `form` selector reads a URL-encoded response body. It does not parse HTML.
+
+```java
+var issue = MiniPerfCorrelation.bind(
+    http("Issue").get("/issue").check(status().is(200)),
+    "{\"extract\":{\"ticket\":{\"form\":\"orderId\"}}}");
+```
+
+For a `text/plain` response with one `name=value` pair per line, use `text`. For example, the following response produces the same ticket value, `A+&= %`.
+
+```text
+orderId=A+&= %
+sku=red
+```
+
+```java
+var issue = MiniPerfCorrelation.bind(
+    http("Issue").get("/issue").check(status().is(200)),
+    "{\"extract\":{\"ticket\":{\"text\":\"orderId\"}}}");
+```
+
+- Send exactly one matching `Content-Type` header. Media types are case-insensitive and can include parameters. A missing, different or comma-separated type fails the check.
+- Use 1–32,768 ASCII bytes with 1–128 pairs. Each pair splits at the first `=`. Field names follow the identifier rule below. Lookup is case-sensitive, but names must be unique ignoring case. Every value must contain 1–4,096 printable ASCII characters after decoding.
+- Form fields use `&` separators and visible ASCII without raw spaces. Percent escapes decode once, and `+` means a space. Encode a literal plus as `%2B` and a literal ampersand as `%26`.
+- Text fields preserve spaces, `+`, `%` and `&` literally. LF and CRLF can be mixed. One final newline is optional. Empty lines and stray carriage returns fail the check.
+- A malformed field anywhere invalidates the whole capture, including any header or redirect fields in the same binding.
+
 ## Binding rules
 
-- `extract` maps each variable to a JSON path, a header object or a redirect query selector.
+- `extract` maps each variable to a JSON path or an object with exactly one selector key from `header`, `location`, `form` or `text`.
 - For headers, specify only `header` with a lowercase public ID name matching `^x-(?:[a-z][a-z0-9]{0,30}-){1,3}id$`. Matching response names are case-insensitive. Exactly one value must be present, containing 1–4,096 visible ASCII characters with no spaces or commas. Missing or duplicate headers fail the check.
 - JSON paths contain 1–16 segments. Use a string for an object key and an integer from 0 to 65,535 for a zero-based array index. Variable names, keys and query parameter names must match `[a-zA-Z_][a-zA-Z0-9_]{0,63}`.
 - `["orders",0,"id"]` reads the first order’s ID, equivalent to `$.orders[0].id` in MiniPerf YAML. An empty array, an out-of-range index or an object with a `"0"` key in place of an array fails extraction.

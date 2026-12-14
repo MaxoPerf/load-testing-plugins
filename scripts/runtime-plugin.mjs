@@ -55,6 +55,20 @@ if (feature === 'correlation') {
       assert.throws(() => factory().extract({url,headers:{location}},selector));
     }
     assert.equal(calls.length,5);
+    for(const [kind,type,input] of [
+      ['form','application/x-www-form-urlencoded','id=A%2B%26%3D+%25&sku=red'],
+      ['text','text/plain; charset=utf-8','id=A+&= %\r\nsku=red\n'],
+    ]){
+      const response={url,headers:{'Content-Type':type},body:input};
+      const selectors={order:{[kind]:'id'}};
+      const current=factory();
+      current.extract(response,selectors);
+      current.request('GET',url,{ref:'order'},params);
+      assert.equal(calls.at(-1)[1],url+'?ref=A%2B%26%3D%20%25');
+      assert.throws(()=>factory().extract({...response,headers:{}},selectors));
+      assert.throws(()=>factory().extract({...response,body:input+(kind==='text'?'ID=x':'&ID=x')},selectors));
+    }
+    assert.equal(calls.length,7);
     for (const [body, key] of [['{"0":"not an array"}',0],['["bad"]','0'],['["bad"]',-1],['["bad"]',1]]) {
       assert.throws(() => factory().extract({url,body}, {item:[key]}));
     }
