@@ -55,7 +55,7 @@ function readHeader(headers, rule) {
   const matches = Object.keys(headers).filter(key => key.toLowerCase() === rule.header);
   if (matches.length !== 1) throw Error();
   const value = headers[matches[0]];
-  if (typeof value !== 'string' || !/^[\x21-\x2b\x2d-\x7e]{1,4096}$/.test(value)) throw Error();
+  if (typeof value !== 'string' || value.length > 4096 || !/^[\x21-\x2b\x2d-\x7e]+$/.test(value)) throw Error();
   return value;
 }
 
