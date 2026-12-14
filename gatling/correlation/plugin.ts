@@ -7,6 +7,8 @@ import io.gatling.javaapi.http.HttpRequestActionBuilder;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.net.URI;
+import java.net.URLDecoder;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
@@ -38,21 +40,70 @@ public final class MiniPerfCorrelation {
     return state.values.get(name);
   }
 
+  private static String header(Response response, String name) {
+    var values = response.headers().getAll(name);
+    if (values.size() != 1) throw new IllegalArgumentException();
+    String raw = values.get(0);
+    if (raw.isEmpty() || raw.length() > 4096 ||
+        raw.chars().anyMatch(c -> c < 33 || c > 126 || c == ',')) throw new IllegalArgumentException();
+    return raw;
+  }
+
+  private static Map<String,String> location(Response response) {
+    String raw = header(response,"Location");
+    int query = raw.indexOf('?');
+    if (query < 0 || raw.startsWith("//") || raw.indexOf('#') >= 0 || raw.indexOf('\\') >= 0)
+      throw new IllegalArgumentException();
+    String path = raw.substring(0,query);
+    int colon = path.indexOf(':'), slash = path.indexOf('/');
+    if (colon >= 0 && (slash < 0 || colon < slash)) {
+      if (!path.regionMatches(colon,"://",0,3)) throw new IllegalArgumentException();
+      int end = path.indexOf('/',colon+3);
+      URI target = URI.create(end < 0 ? path : path.substring(0,end));
+      var source = response.request().getUri();
+      String scheme = target.getScheme();
+      if (!("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) ||
+          !scheme.equalsIgnoreCase(source.getScheme()) || target.getRawUserInfo() != null ||
+          !source.getHost().equalsIgnoreCase(target.getHost()) ||
+          (target.getPort() < 0 ? source.getSchemeDefaultPort() : target.getPort()) != source.getExplicitPort())
+        throw new IllegalArgumentException();
+    }
+    String[] pairs = raw.substring(query+1).split("&",-1);
+    if (pairs.length > 128) throw new IllegalArgumentException();
+    var seen = new HashSet<String>();
+    var fields = new HashMap<String,String>();
+    for (String pair : pairs) {
+      int eq = pair.indexOf('=');
+      if (eq < 1) throw new IllegalArgumentException();
+      String key = identifier(pair.substring(0,eq));
+      // URLDecoder rejects malformed escapes. Its invalid UTF-8 replacement
+      // character is outside the printable ASCII range and also fails closed.
+      String value = URLDecoder.decode(pair.substring(eq+1),StandardCharsets.UTF_8);
+      if (!seen.add(key.toLowerCase(Locale.ROOT)) || value.isEmpty() || value.length() > 4096 ||
+          value.chars().anyMatch(c -> c < 32 || c > 126)) throw new IllegalArgumentException();
+      fields.put(key,value);
+    }
+    return fields;
+  }
+
   private static boolean capture(Response response, Session session, Map<String,JsonNode> paths) {
     MiniPerfCorrelation state = session.get(KEY);
     if (state == null) return false;
     state.values.keySet().removeAll(paths.keySet());
     try {
       JsonNode root = null;
+      Map<String,String> redirect = null;
       var next = new HashMap<String,String>();
       for (var entry : paths.entrySet()) {
-        if (entry.getValue().isObject()) {
-          var headers = response.headers().getAll(entry.getValue().get("header").textValue());
-          if (headers.size() != 1) return false;
-          String raw = headers.get(0);
-          if (raw.isEmpty() || raw.length() > 4096 ||
-              raw.chars().anyMatch(c -> c < 33 || c > 126 || c == ',')) return false;
-          next.put(entry.getKey(),raw);
+        if (entry.getValue().has("location")) {
+          if (redirect == null) redirect = location(response);
+          String field = redirect.get(entry.getValue().get("location").textValue());
+          if (field == null) return false;
+          next.put(entry.getKey(),field);
+          continue;
+        }
+        if (entry.getValue().has("header")) {
+          next.put(entry.getKey(),header(response,entry.getValue().get("header").textValue()));
           continue;
         }
         if (root == null) {
@@ -94,9 +145,10 @@ public final class MiniPerfCorrelation {
           String name = identifier(field.getKey());
           JsonNode arg = field.getValue();
           if (extract && arg.isObject()) {
-            JsonNode header = arg.path("header");
-            if (arg.size() != 1 || !header.isTextual() ||
-                !header.textValue().matches("x-(?:[a-z][a-z0-9]{0,30}-){1,3}id"))
+            if (arg.size() != 1) throw new IllegalArgumentException();
+            if (arg.has("location")) identifier(arg.get("location").textValue());
+            else if (!arg.path("header").isTextual() ||
+                !arg.get("header").textValue().matches("x-(?:[a-z][a-z0-9]{0,30}-){1,3}id"))
               throw new IllegalArgumentException();
             paths.put(name,arg);
           } else if (extract) {

@@ -1,4 +1,4 @@
-/** Standalone JSR223 Assertion. Parameters map variables to JSON paths or response headers. */
+/** Standalone JSR223 Assertion. Parameters map variables to JSON paths, response headers or Location fields. */
 export function jmeterCorrelationPlugin(): string {
   return String.raw`import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -15,7 +15,6 @@ static String encodeQuery(String value) {
 }
 
 static String headerValue(String headers, String name) {
-    if (!(name ==~ /x-(?:[a-z][a-z0-9]{0,30}-){1,3}id/)) throw new IOException()
     String result = null
     boolean previousMatch = false
     for (String line : (headers ?: '').readLines()) {
@@ -35,6 +34,46 @@ static String headerValue(String headers, String name) {
     }
     if (result == null) throw new IOException()
     return result
+}
+
+static String locationValue(String target, String selector, URL source) {
+    if (!(selector ==~ /[A-Za-z_][A-Za-z0-9_]{0,63}/) || target.startsWith('//') ||
+            target.contains('#') || target.contains('\\')) throw new IOException()
+    int mark = target.indexOf('?')
+    if (mark < 0) throw new IOException()
+    String path = target.substring(0, mark)
+    if (path =~ /^[A-Za-z][A-Za-z0-9+.\-]*:/) {
+        // Compare origins as text. Never resolve a host or navigate the redirect.
+        def absolute = path =~ /(?i)^(https?):\/\/([^\/]+)(?:\/.*)?$/
+        if (!absolute.matches() || !absolute.group(1).equalsIgnoreCase(source.getProtocol()))
+            throw new IOException()
+        String authority = absolute.group(2)
+        def hostPort = authority =~ /^(\[[0-9a-fA-F:.]+\]|[^:@%\[\]]+)(?::([0-9]+))?$/
+        if (!hostPort.matches() || !hostPort.group(1).equalsIgnoreCase(source.getHost()))
+            throw new IOException()
+        int port = hostPort.group(2) == null ? source.getDefaultPort() : Integer.parseInt(hostPort.group(2))
+        if (port != (source.getPort() < 0 ? source.getDefaultPort() : source.getPort()))
+            throw new IOException()
+    }
+    String[] pairs = target.substring(mark + 1).split('&', -1)
+    if (pairs.length > 128) throw new IOException()
+    def seen = new HashSet()
+    String selected = null
+    for (String pair : pairs) {
+        int sep = pair.indexOf('=')
+        if (sep < 1) throw new IOException()
+        String key = pair.substring(0, sep)
+        if (!(key ==~ /[A-Za-z_][A-Za-z0-9_]{0,63}/) || !seen.add(key.toLowerCase(Locale.ROOT)))
+            throw new IOException()
+        String raw = pair.substring(sep + 1)
+        if (raw =~ /%(?![0-9a-fA-F]{2})/) throw new IOException()
+        // Invalid UTF-8 produces a replacement character, rejected by the ASCII check.
+        String value = URLDecoder.decode(raw, 'UTF-8')
+        if (!(value ==~ /[\x20-\x7e]{1,4096}/)) throw new IOException()
+        if (key == selector) selected = value
+    }
+    if (selected == null) throw new IOException()
+    return selected
 }
 
 boolean readingHeader = false
@@ -66,8 +105,17 @@ try {
         if (path.isObject()) {
             readingHeader = true
             def header = path.get('header')
-            if (path.size() != 1 || !header?.isTextual()) throw new IOException()
-            String field = headerValue(SampleResult.getResponseHeaders(), header.textValue())
+            def location = path.get('location')
+            if (path.size() != 1) throw new IOException()
+            String field
+            if (location?.isTextual()) {
+                String target = headerValue(SampleResult.getResponseHeaders(), 'location')
+                field = locationValue(target, location.textValue(), SampleResult.getURL())
+            } else if (header?.isTextual() && header.textValue() ==~ /x-(?:[a-z][a-z0-9]{0,30}-){1,3}id/) {
+                field = headerValue(SampleResult.getResponseHeaders(), header.textValue())
+            } else {
+                throw new IOException()
+            }
             encoded[key] = encodeQuery(field)
             readingHeader = false
             continue
