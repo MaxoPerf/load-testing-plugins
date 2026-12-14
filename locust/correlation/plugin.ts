@@ -31,7 +31,9 @@ def _single_header(response, name):
         values = raw.getlist(name)
     else:
         values = [v for k, v in response.headers.items() if k.lower() == name]
-    if len(values) != 1 or not re.fullmatch(r"[\x21-\x2b\x2d-\x7e]{1,4096}", values[0]):
+    if len(values) != 1 or "," in values[0]:
+        raise ValueError()
+    if name != "content-type" and not re.fullmatch(r"[\x21-\x7e]{1,4096}", values[0]):
         raise ValueError()
     return values[0]
 
@@ -60,36 +62,58 @@ def _location(response, name):
     path, _, query_text = location.partition("?")
     if ":" in path.split("/", 1)[0] and _origin(path) != _origin(response.url):
         raise ValueError()
-    pairs = query_text.split("&")
-    if len(pairs) > 128:
+    return _fields(query_text.split("&"), encoded=True)[name]
+
+
+def _fields(pairs, encoded):
+    if not 1 <= len(pairs) <= 128:
         raise ValueError()
     seen = set()
-    selected = None
+    fields = {}
     for pair in pairs:
-        key, sep, raw = pair.partition("=")
+        key, sep, value = pair.partition("=")
         if not sep or not _KEY.fullmatch(key) or key.lower() in seen:
             raise ValueError()
         seen.add(key.lower())
-        # unquote_plus leaves malformed escapes untouched by default.
-        if re.search(r"%(?![0-9a-fA-F]{2})", raw):
-            raise ValueError()
-        value = unquote_plus(raw, errors="strict")
+        if encoded:
+            # unquote_plus leaves malformed escapes untouched by default.
+            if re.search(r"%(?![0-9a-fA-F]{2})", value):
+                raise ValueError()
+            value = unquote_plus(value, errors="strict")
         if not re.fullmatch(r"[\x20-\x7e]{1,4096}", value):
             raise ValueError()
-        if key == name:
-            selected = value
-    if selected is None:
+        fields[key] = value
+    return fields
+
+
+def _body_fields(response, kind):
+    media = _single_header(response, "content-type").partition(";")[0].strip(" \t").lower()
+    expected = "application/x-www-form-urlencoded" if kind == "form" else "text/plain"
+    raw = response.content
+    if media != expected or not isinstance(raw, bytes) or not 1 <= len(raw) <= 32768:
         raise ValueError()
-    return selected
+    body = raw.decode("ascii")
+    if kind == "form":
+        if not re.fullmatch(r"[\x21-\x7e]+", body):
+            raise ValueError()
+        return _fields(body.split("&"), encoded=True)
+    lines = body.replace("\r\n", "\n").removesuffix("\n").split("\n")
+    return _fields(lines, encoded=False)
 
 
-def _header(response, rule):
+def _selector(response, rule, cache):
     if len(rule) != 1:
         raise ValueError()
-    if "location" in rule:
-        return _location(response, rule["location"])
-    name = rule["header"]
-    if not re.fullmatch(r"x-(?:[a-z][a-z0-9]{0,30}-){1,3}id", name):
+    kind, name = next(iter(rule.items()))
+    if kind in ("form", "text"):
+        if not _KEY.fullmatch(name):
+            raise ValueError()
+        if kind not in cache:
+            cache[kind] = _body_fields(response, kind)
+        return cache[kind][name]
+    if kind == "location":
+        return _location(response, name)
+    if kind != "header" or not re.fullmatch(r"x-(?:[a-z][a-z0-9]{0,30}-){1,3}id", name):
         raise ValueError()
     return _single_header(response, name)
 
@@ -105,12 +129,13 @@ def extract(response, specs, variables):
                 raise ValueError()
             body = json.loads(raw.decode("utf-8"), object_pairs_hook=_object,
                               parse_constant=_invalid_constant)
+        cache = {}
         pending = {}
         for name, path in specs.items():
             if name in variables:
                 raise ValueError()
             if isinstance(path, dict):
-                pending[name] = _header(response, path)
+                pending[name] = _selector(response, path, cache)
                 continue
             if not isinstance(path, list) or not 1 <= len(path) <= 16:
                 raise ValueError()

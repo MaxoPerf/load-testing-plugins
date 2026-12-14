@@ -68,7 +68,33 @@ public final class MiniPerfCorrelation {
           (target.getPort() < 0 ? source.getSchemeDefaultPort() : target.getPort()) != source.getExplicitPort())
         throw new IllegalArgumentException();
     }
-    String[] pairs = raw.substring(query+1).split("&",-1);
+    return fields(raw.substring(query+1),true);
+  }
+
+  private static Map<String,String> bodyFields(Response response, boolean form) {
+    var types = response.headers().getAll("Content-Type");
+    if (types.size() != 1 || types.get(0).contains(",")) throw new IllegalArgumentException();
+    String media = types.get(0).split(";",2)[0].replaceAll("^[ \\t]+|[ \\t]+$","");
+    String expected = form ? "application/x-www-form-urlencoded" : "text/plain";
+    if (!expected.equalsIgnoreCase(media) || response.body().length() > 32768)
+      throw new IllegalArgumentException();
+    byte[] bytes = response.body().bytes();
+    if (bytes.length == 0 || bytes.length > 32768) throw new IllegalArgumentException();
+    for (byte b : bytes) {
+      if (!form && (b == '\r' || b == '\n')) continue;
+      if (b < (form ? 33 : 32) || b > 126) throw new IllegalArgumentException();
+    }
+    String raw = new String(bytes,StandardCharsets.US_ASCII);
+    if (!form) {
+      raw = raw.replace("\r\n","\n");
+      if (raw.contains("\r")) throw new IllegalArgumentException();
+      if (raw.endsWith("\n")) raw = raw.substring(0,raw.length()-1);
+    }
+    return fields(raw,form);
+  }
+
+  private static Map<String,String> fields(String raw, boolean encoded) {
+    String[] pairs = raw.split(encoded ? "&" : "\n",129);
     if (pairs.length > 128) throw new IllegalArgumentException();
     var seen = new HashSet<String>();
     var fields = new HashMap<String,String>();
@@ -78,7 +104,8 @@ public final class MiniPerfCorrelation {
       String key = identifier(pair.substring(0,eq));
       // URLDecoder rejects malformed escapes. Its invalid UTF-8 replacement
       // character is outside the printable ASCII range and also fails closed.
-      String value = URLDecoder.decode(pair.substring(eq+1),StandardCharsets.UTF_8);
+      String value = pair.substring(eq+1);
+      if (encoded) value = URLDecoder.decode(value,StandardCharsets.UTF_8);
       if (!seen.add(key.toLowerCase(Locale.ROOT)) || value.isEmpty() || value.length() > 4096 ||
           value.chars().anyMatch(c -> c < 32 || c > 126)) throw new IllegalArgumentException();
       fields.put(key,value);
@@ -92,18 +119,17 @@ public final class MiniPerfCorrelation {
     state.values.keySet().removeAll(paths.keySet());
     try {
       JsonNode root = null;
-      Map<String,String> redirect = null;
+      var parsed = new HashMap<String,Map<String,String>>();
       var next = new HashMap<String,String>();
       for (var entry : paths.entrySet()) {
-        if (entry.getValue().has("location")) {
-          if (redirect == null) redirect = location(response);
-          String field = redirect.get(entry.getValue().get("location").textValue());
+        if (entry.getValue().isObject()) {
+          var selector = entry.getValue().fields().next();
+          String name = selector.getValue().textValue();
+          String field = selector.getKey().equals("header") ? header(response,name) :
+              parsed.computeIfAbsent(selector.getKey(),kind -> kind.equals("location")
+                  ? location(response) : bodyFields(response,kind.equals("form"))).get(name);
           if (field == null) return false;
           next.put(entry.getKey(),field);
-          continue;
-        }
-        if (entry.getValue().has("header")) {
-          next.put(entry.getKey(),header(response,entry.getValue().get("header").textValue()));
           continue;
         }
         if (root == null) {
@@ -146,7 +172,8 @@ public final class MiniPerfCorrelation {
           JsonNode arg = field.getValue();
           if (extract && arg.isObject()) {
             if (arg.size() != 1) throw new IllegalArgumentException();
-            if (arg.has("location")) identifier(arg.get("location").textValue());
+            if (arg.has("location") || arg.has("form") || arg.has("text"))
+              identifier(arg.elements().next().textValue());
             else if (!arg.path("header").isTextual() ||
                 !arg.get("header").textValue().matches("x-(?:[a-z][a-z0-9]{0,30}-){1,3}id"))
               throw new IllegalArgumentException();

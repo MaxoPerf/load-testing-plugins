@@ -52,40 +52,67 @@ function readHeader(headers, name) {
   const matches = Object.keys(headers).filter(key => key.toLowerCase() === name);
   if (matches.length !== 1) throw Error();
   const value = headers[matches[0]];
-  if (typeof value !== 'string' || value.length > 4096 || !/^[\x21-\x2b\x2d-\x7e]+$/.test(value)) throw Error();
+  if (typeof value !== 'string' || value.includes(',')) throw Error();
+  if (name === 'content-type') return value.split(';', 1)[0].replace(/^[ \t]+|[ \t]+$/g, '').toLowerCase();
+  if (value.length > 4096 || !/^[\x21-\x7e]+$/.test(value)) throw Error();
   return value;
 }
 
-function readSelector(headers, rule, source) {
-  if (!rule || typeof rule !== 'object' || Object.keys(rule).length !== 1) throw Error();
-  if (Object.prototype.hasOwnProperty.call(rule, 'header')) {
-    if (typeof rule.header !== 'string' || !/^x-(?:[a-z][a-z0-9]{0,30}-){1,3}id$/.test(rule.header)) throw Error();
-    return readHeader(headers, rule.header);
-  }
-  const key = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
-  if (!Object.prototype.hasOwnProperty.call(rule, 'location') ||
-      typeof rule.location !== 'string' || !key.test(rule.location)) throw Error();
-  const location = readHeader(headers, 'location');
-  const split = location.indexOf('?');
-  if (split < 0 || location.startsWith('//') || /[#\\]/.test(location)) throw Error();
-  // Relative references cannot contain a colon in the first path segment.
-  // Never send a request to the supplied Location.
-  if (/^[^/?]*:/.test(location) && origin(location) !== source) throw Error();
-  const pairs = location.slice(split + 1).split('&');
-  if (pairs.length > 128) throw Error();
+const fieldName = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+
+function readPairs(input, text) {
+  const pairs = text ? input.split(/\r?\n/) : input.split('&');
+  if (text && pairs[pairs.length - 1] === '') pairs.pop();
+  if (!pairs.length || pairs.length > 128) throw Error();
   const seen = new Set();
-  let selected;
+  const fields = new Map();
   for (const pair of pairs) {
     const index = pair.indexOf('=');
     const name = pair.slice(0, index);
-    if (index < 1 || !key.test(name) || seen.has(name.toLowerCase())) throw Error();
+    if (index < 1 || !fieldName.test(name) || seen.has(name.toLowerCase())) throw Error();
     seen.add(name.toLowerCase());
-    const value = decodeURIComponent(pair.slice(index + 1).replace(/\+/g, ' '));
-    if (!/^[\x20-\x7e]+$/.test(value)) throw Error();
-    if (name === rule.location) selected = value;
+    const raw = pair.slice(index + 1);
+    const value = text ? raw : decodeURIComponent(raw.replace(/\+/g, ' '));
+    if (value.length > 4096 || !/^[\x20-\x7e]+$/.test(value)) throw Error();
+    fields.set(name, value);
   }
-  if (selected === undefined) throw Error();
-  return selected;
+  return fields;
+}
+
+function readFields(response, kind, source) {
+  if (kind === 'location') {
+    const location = readHeader(response.headers, 'location');
+    const split = location.indexOf('?');
+    if (split < 0 || location.startsWith('//') || /[#\\]/.test(location)) throw Error();
+    // Relative references cannot contain a colon in the first path segment.
+    // Never send a request to the supplied Location.
+    if (/^[^/?]*:/.test(location) && origin(location) !== source) throw Error();
+    return readPairs(location.slice(split + 1), false);
+  }
+  const text = kind === 'text';
+  if (!text && kind !== 'form') throw Error();
+  const expected = text ? 'text/plain' : 'application/x-www-form-urlencoded';
+  if (readHeader(response.headers, 'content-type') !== expected) throw Error();
+  const body = response.body;
+  if (typeof body !== 'string' || !body.length || body.length > 32768 ||
+      (!text && /[^\x21-\x7e]/.test(body))) throw Error();
+  return readPairs(body, text);
+}
+
+function readSelector(response, rule, source, cache) {
+  if (!rule || typeof rule !== 'object' || Object.keys(rule).length !== 1) throw Error();
+  const kind = Object.keys(rule)[0];
+  const key = rule[kind];
+  if (typeof key !== 'string') throw Error();
+  if (kind === 'header') {
+    if (!/^x-(?:[a-z][a-z0-9]{0,30}-){1,3}id$/.test(key)) throw Error();
+    return readHeader(response.headers, key);
+  }
+  if (!fieldName.test(key)) throw Error();
+  if (!cache.has(kind)) cache.set(kind, readFields(response, kind, source));
+  const fields = cache.get(kind);
+  if (!fields.has(key)) throw Error();
+  return fields.get(key);
 }
 
 export function createCorrelation() {
@@ -102,10 +129,11 @@ export function createCorrelation() {
         data = parse(response.body);
       }
       const pending = new Map();
+      const cache = new Map();
       for (const [name, path] of Object.entries(rules)) {
         if (values.has(name)) throw Error();
         if (!Array.isArray(path)) {
-          pending.set(name, { source, encoded: encodeURIComponent(readSelector(response.headers, path, source)) });
+          pending.set(name, { source, encoded: encodeURIComponent(readSelector(response, path, source, cache)) });
           continue;
         }
         if (!path.length || path.length > 16) throw Error();

@@ -1,4 +1,4 @@
-/** Standalone JSR223 Assertion. Parameters map variables to JSON paths, response headers or Location fields. */
+/** Standalone JSR223 Assertion. Parameters map variables to response fields. */
 export function jmeterCorrelationPlugin(): string {
   return String.raw`import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -30,7 +30,8 @@ static String headerValue(String headers, String name) {
         previousMatch = true
         result = line.substring(colon + 1)
         if (result.startsWith(' ')) result = result.substring(1)
-        if (!(result ==~ /[\x21-\x2b\x2d-\x7e]{1,4096}/)) throw new IOException()
+        if (result.contains(',')) throw new IOException()
+        if (name != 'content-type' && !(result ==~ /[\x21-\x7e]{1,4096}/)) throw new IOException()
     }
     if (result == null) throw new IOException()
     return result
@@ -55,28 +56,49 @@ static String locationValue(String target, String selector, URL source) {
         if (port != (source.getPort() < 0 ? source.getDefaultPort() : source.getPort()))
             throw new IOException()
     }
-    String[] pairs = target.substring(mark + 1).split('&', -1)
+    String selected = parsePairs(target.substring(mark + 1).split('&', -1), true).get(selector)
+    if (selected == null) throw new IOException()
+    return selected
+}
+
+// Location queries and form bodies have the same decoding rules. Text
+// responses use literal values, including plus signs, spaces and ampersands.
+static Map parsePairs(String[] pairs, boolean decode) {
     if (pairs.length > 128) throw new IOException()
     def seen = new HashSet()
-    String selected = null
+    def fields = [:]
     for (String pair : pairs) {
         int sep = pair.indexOf('=')
         if (sep < 1) throw new IOException()
         String key = pair.substring(0, sep)
         if (!(key ==~ /[A-Za-z_][A-Za-z0-9_]{0,63}/) || !seen.add(key.toLowerCase(Locale.ROOT)))
             throw new IOException()
-        String raw = pair.substring(sep + 1)
-        if (raw =~ /%(?![0-9a-fA-F]{2})/) throw new IOException()
-        // Invalid UTF-8 produces a replacement character, rejected by the ASCII check.
-        String value = URLDecoder.decode(raw, 'UTF-8')
+        String value = pair.substring(sep + 1)
+        if (decode) {
+            if (value =~ /%(?![0-9a-fA-F]{2})/) throw new IOException()
+            // Malformed UTF-8 produces a replacement character, rejected below.
+            value = URLDecoder.decode(value, 'UTF-8')
+        }
         if (!(value ==~ /[\x20-\x7e]{1,4096}/)) throw new IOException()
-        if (key == selector) selected = value
+        fields[key] = value
     }
-    if (selected == null) throw new IOException()
-    return selected
+    return fields
 }
 
-boolean readingHeader = false
+static Map bodyFields(String headers, byte[] data, boolean form) {
+    if (!data || data.length > 32768) throw new IOException()
+    String media = headerValue(headers, 'content-type').split(';', 2)[0]
+        .replaceAll(/^[ \t]+|[ \t]+\z/, '').toLowerCase(Locale.ROOT)
+    String body = StandardCharsets.US_ASCII.newDecoder().decode(ByteBuffer.wrap(data)).toString()
+    if (form) {
+        if (media != 'application/x-www-form-urlencoded' || !(body ==~ /[\x21-\x7e]+/)) throw new IOException()
+        return parsePairs(body.split('&', -1), true)
+    }
+    if (media != 'text/plain') throw new IOException()
+    return parsePairs(body.replaceFirst(/\r?\n\z/, '').split(/\r?\n/, -1), false)
+}
+
+String failure = 'MiniPerf JSON correlation failed'
 try {
     // JMeter variables survive loop boundaries. Keep only the current thread's
     // names so we can discard all previous outputs before the first extraction.
@@ -97,13 +119,28 @@ try {
     if (!paths.isObject() || paths.size() == 0) throw new IOException()
     def root = null
     def encoded = [:]
+    def bodies = [:]
     for (def entry : paths.fields()) {
+        failure = 'MiniPerf JSON correlation failed'
         def path = entry.value
         if (!(entry.key ==~ /[A-Za-z_]\w{0,63}/)) throw new IOException()
         String key = 'mp_query_value_' + entry.key
         if (!names.add(key)) throw new IOException()
         if (path.isObject()) {
-            readingHeader = true
+            if (path.has('form') || path.has('text')) {
+                failure = 'MiniPerf body correlation failed'
+                String kind = path.has('form') ? 'form' : 'text'
+                def selector = path.get(kind)
+                if (path.size() != 1 || !selector.isTextual() ||
+                        !(selector.textValue() ==~ /[A-Za-z_][A-Za-z0-9_]{0,63}/)) throw new IOException()
+                if (!bodies.containsKey(kind))
+                    bodies[kind] = bodyFields(SampleResult.getResponseHeaders(), SampleResult.getResponseData(), kind == 'form')
+                String value = bodies[kind].get(selector.textValue())
+                if (value == null) throw new IOException()
+                encoded[key] = encodeQuery(value)
+                continue
+            }
+            failure = 'MiniPerf header correlation failed'
             def header = path.get('header')
             def location = path.get('location')
             if (path.size() != 1) throw new IOException()
@@ -117,7 +154,6 @@ try {
                 throw new IOException()
             }
             encoded[key] = encodeQuery(field)
-            readingHeader = false
             continue
         }
         if (!path.isArray() || path.size() < 1 || path.size() > 16) throw new IOException()
@@ -148,7 +184,7 @@ try {
     encoded.each { key, value -> vars.put(key, value) }
 } catch (Exception ignored) {
     AssertionResult.setFailure(true)
-    AssertionResult.setFailureMessage(readingHeader ? 'MiniPerf header correlation failed' : 'MiniPerf JSON correlation failed')
+    AssertionResult.setFailureMessage(failure)
     SampleResult.setStartNextThreadLoop(true)
 }
 `;
