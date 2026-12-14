@@ -1,3 +1,4 @@
+import {randomBytes} from 'node:crypto';
 import {runInNewContext} from 'node:vm';
 import assert from 'node:assert/strict';
 import {writeFileSync} from 'node:fs';
@@ -83,8 +84,19 @@ if (feature === 'correlation') {
   }
   for (const ms of [0, -1, 120001, 1.5, '100']) assert.throws(() => generate(['delivery'], ms));
   source = generate(['delivery'], 10000);
-  for (const term of ['MINIPERF_RUNTIME_PORT', 'MINIPERF_RUNTIME_TOKEN', '127.0.0.1', '/evaluate']) {
+  for (const term of ['MINIPERF_RUNTIME_PORT', 'MINIPERF_RUNTIME_TOKEN', 'MINIPERF_RUNTIME_PROTOCOL',
+    '127.0.0.1', '/v2/evaluate']) {
     assert.ok(source.includes(term), term);
+  }
+  assert.ok(/['"]\/evaluate['"]/.test(source), 'missing legacy endpoint');
+  assert.ok(/x-miniperf-attempt/i.test(source), 'missing attempt header');
+  if (engine === 'k6') checkRuntimeProtocol(source);
+  else if (engine === 'locust') {
+    assert.ok(source.includes('secrets.token_hex(16)'));
+    assert.ok(source.includes('.get_all('), 'inspect all echoes');
+  } else {
+    assert.ok(source.includes('SecureRandom') && source.includes('new byte[16]') && source.includes('.nextBytes('));
+    assert.ok(source.includes('.allValues('), 'inspect all echoes');
   }
   assert.equal(source, generate(['delivery'], 10000));
   assert.notEqual(source, generate(['delivery', 'again'], 10000));
@@ -92,3 +104,74 @@ if (feature === 'correlation') {
 }
 if (mode === 'build') writeFileSync('/work/' + file, source);
 console.log(engine, file, 'generator checks passed');
+
+// Run the generated k6 helper offline. Check transport behaviour outside the
+// plugin's catch block and keep attempt values out of assertion diagnostics.
+function checkRuntimeProtocol(source) {
+  const env = {MINIPERF_RUNTIME_PORT:'3456', MINIPERF_RUNTIME_TOKEN:'a'.repeat(43)};
+  const options = {};
+  const endpoint = 'http://127.0.0.1:3456';
+  const attempts = new Set();
+  const calls = [];
+  let reply;
+  const http = {
+    CookieJar: class {},
+    post(url, payload, {headers}) {
+      const attempt = headers['X-MiniPerf-Attempt'];
+      calls.push({url, payload, hasAttempt: Object.hasOwn(headers, 'X-MiniPerf-Attempt')});
+      if (attempt !== undefined) attempts.add(attempt);
+      return {status:200, body:'{"outcome":"pass"}', ...reply?.(attempt)};
+    }
+  };
+  const abort = () => { throw Error('Rejected runtime check'); };
+  const runtime = runInNewContext(source.replace(/^import .*;$/gm, '').replace(/^export /gm, '')
+    + '\n({evaluate, runtimeThresholds})', {
+    __ENV:env, http, crypto:{randomBytes}, exec:{test:{options,abort}, vu:{idInTest:1}},
+    check:(value, checks) => Object.values(checks).every(check => check(value)),
+    fail:() => { throw Error('Negative verdict'); },
+  });
+  options.thresholds = runtime.runtimeThresholds;
+  const run = () => runtime.evaluate('delivery', {
+    status:200, body:'available', headers:{}, request:{headers:{}}
+  }, 0, 'books');
+  run();
+  env.MINIPERF_RUNTIME_PROTOCOL = '1';
+  run();
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].url, endpoint+'/evaluate');
+  assert.equal(calls[0].hasAttempt, false);
+  assert.ok(calls[0].payload === calls[1].payload);
+  assert.equal(calls[1].url, endpoint+'/evaluate');
+  assert.equal(calls[1].hasAttempt, false);
+  for (const version of ['', '0', '3', '02', ' 2']) {
+    env.MINIPERF_RUNTIME_PROTOCOL = version;
+    assert.throws(run);
+  }
+  assert.equal(calls.length, 2);
+  env.MINIPERF_RUNTIME_PROTOCOL = '2';
+  const echo = value => ({headers:{'X-Miniperf-Attempt':value}});
+  reply = echo;
+  run();
+  run();
+  const invalid = [
+    () => ({headers:{}}),
+    value => echo((value[0] === '0' ? '1' : '0') + value.slice(1)),
+    value => echo(value+','+value),
+    value => ({headers:{'X-MiniPerf-Attempt':value, 'x-miniperf-attempt':value}}),
+    value => ({...echo(value), body:'{"outcome":"fail","outcome":"pass"}'}),
+  ];
+  for (const respond of invalid) {
+    reply = respond;
+    assert.throws(run, /Rejected runtime check/);
+  }
+  reply = value => ({...echo(value), body:'{"outcome":"fail"}'});
+  assert.throws(run, /Negative verdict/);
+  assert.equal(calls.length, 5 + invalid.length);
+  assert.equal(attempts.size, 3 + invalid.length);
+  for (const attempt of attempts) assert.ok(typeof attempt==='string' && /^[a-f0-9]{32}$/.test(attempt));
+  for (const call of calls.slice(2)) {
+    assert.ok(call.url === endpoint+'/v2/evaluate');
+    assert.ok(call.payload === calls[0].payload);
+    assert.equal(call.hasAttempt, true);
+  }
+}

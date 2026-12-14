@@ -13,6 +13,7 @@ import groovy.transform.Field
 import java.net.http.*
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
+import java.security.SecureRandom
 import java.time.Duration
 import java.util.concurrent.*
 
@@ -46,6 +47,7 @@ class RuntimeVerdict implements HttpResponse.BodySubscriber<byte[]> {
 }
 
 @Field static final Set steps = ${JSON.stringify(stepIds)} as Set
+@Field static final SecureRandom attempts = new SecureRandom()
 @Field static final ObjectMapper json = new ObjectMapper()
 @Field static final HttpClient bridge = HttpClient.newBuilder()
     .proxy(HttpClient.Builder.NO_PROXY).version(HttpClient.Version.HTTP_1_1)
@@ -113,6 +115,8 @@ if (SampleResult.getAssertionResults().any { it.isFailure() || it.isError() }) {
 String failure = 'Invalid MiniPerf runtime configuration'
 boolean negative = false
 try {
+    String protocol = System.getenv('MINIPERF_RUNTIME_PROTOCOL')
+    if (protocol != null && protocol != '1' && protocol != '2') return
     String port = System.getenv('MINIPERF_RUNTIME_PORT')
     String token = System.getenv('MINIPERF_RUNTIME_TOKEN')
     String scenario = ctx.threadGroup.name
@@ -135,9 +139,17 @@ try {
 
     // Direct loopback, outside JMeter samplers, cookies and KPI accounting.
     failure = 'MiniPerf runtime bridge unavailable'
-    def request = HttpRequest.newBuilder(URI.create('http://127.0.0.1:' + port + '/evaluate'))
+    String path = protocol == '2' ? '/v2/evaluate' : '/evaluate'
+    def builder = HttpRequest.newBuilder(URI.create('http://127.0.0.1:' + port + path))
         .header('Content-Type', 'application/json').header('Authorization', 'Bearer ' + token)
-        .timeout(Duration.ofMillis(${timeoutMs})).POST(HttpRequest.BodyPublishers.ofByteArray(payload)).build()
+    String attempt = null
+    if (protocol == '2') {
+        byte[] nonce = new byte[16]
+        attempts.nextBytes(nonce)
+        attempt = nonce.encodeHex().toString()
+        builder.header('X-MiniPerf-Attempt', attempt)
+    }
+    def request = builder.timeout(Duration.ofMillis(${timeoutMs})).POST(HttpRequest.BodyPublishers.ofByteArray(payload)).build()
     def pending = bridge.sendAsync(request, { info -> new RuntimeVerdict() } as HttpResponse.BodyHandler)
     def reply
     try {
@@ -148,6 +160,10 @@ try {
     if (reply.statusCode() == 504) throw new TimeoutException()
     if (reply.statusCode() != 200) return
     failure = 'Invalid MiniPerf runtime verdict'
+    if (attempt != null) {
+        def echoed = reply.headers().allValues('X-MiniPerf-Attempt')
+        if (echoed.size() != 1 || echoed.get(0) != attempt) return
+    }
     String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(reply.body())).toString()
     def decision = text =~ /[ \t\r\n]*\{[ \t\r\n]*"outcome"[ \t\r\n]*:[ \t\r\n]*"(pass|fail)"[ \t\r\n]*\}[ \t\r\n]*/
     if (!decision.matches()) return

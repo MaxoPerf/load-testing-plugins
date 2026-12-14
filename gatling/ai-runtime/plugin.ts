@@ -15,10 +15,12 @@ import io.gatling.core.action.Action;
 import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.typesafe.scalalogging.Logger;
+import java.math.BigInteger;
 import java.net.URI;
 import java.net.http.*;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
@@ -31,6 +33,9 @@ public final class MiniPerfRuntime {
   private static final String PORT = System.getenv("MINIPERF_RUNTIME_PORT");
   private static final String KEY = "__miniperf_runtime";
   private static final String ERROR = "MiniPerf runtime evaluation failed";
+  private static final boolean V2 = useV2();
+  private static final String ATTEMPT = "X-MiniPerf-Attempt";
+  private static final SecureRandom RANDOM = new SecureRandom();
   private static final ObjectMapper JSON = new ObjectMapper();
   private static final HttpClient CLIENT = HttpClient.newBuilder()
       .proxy(HttpClient.Builder.NO_PROXY).version(HttpClient.Version.HTTP_1_1)
@@ -42,6 +47,18 @@ public final class MiniPerfRuntime {
 
   private static void require(boolean valid) {
     if (!valid) throw new IllegalArgumentException(ERROR);
+  }
+
+  private static boolean useV2() {
+    String version = System.getenv("MINIPERF_RUNTIME_PROTOCOL");
+    require(version == null || version.equals("1") || version.equals("2"));
+    return "2".equals(version);
+  }
+
+  private static String nextAttempt() {
+    byte[] bytes = new byte[16];
+    RANDOM.nextBytes(bytes);
+    return String.format(Locale.ROOT,"%032x",new BigInteger(1,bytes));
   }
 
   private static void collect(Set<String> secrets, io.netty.handler.codec.http.HttpHeaders headers) {
@@ -115,13 +132,18 @@ public final class MiniPerfRuntime {
 
   // Never run bridge traffic through Gatling's HTTP engine or block a VU event loop.
   private static CompletableFuture<String> decide(byte[] data) {
-    var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+PORT+"/evaluate"))
-        .header("Content-Type","application/json").header("Authorization","Bearer "+TOKEN)
-        .timeout(Duration.ofMillis(TIMEOUT)).POST(HttpRequest.BodyPublishers.ofByteArray(data)).build();
+    String path = V2 ? "/v2/evaluate" : "/evaluate";
+    var builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+PORT+path))
+        .header("Content-Type","application/json").header("Authorization","Bearer "+TOKEN);
+    String attempt = V2 ? nextAttempt() : null;
+    if (V2) builder.header(ATTEMPT,attempt);
+    var request = builder.timeout(Duration.ofMillis(TIMEOUT))
+        .POST(HttpRequest.BodyPublishers.ofByteArray(data)).build();
     var pending = CLIENT.sendAsync(request, info -> new Reply());
     return pending.thenApply(reply -> {
       if (reply.statusCode() == 504) return "MiniPerf runtime bridge timed out";
       require(reply.statusCode() == 200);
+      if (V2) require(reply.headers().allValues(ATTEMPT).equals(List.of(attempt)));
       var match = VERDICT.matcher(new String(reply.body(), StandardCharsets.UTF_8));
       require(match.matches());
       return match.group(1).equals("pass") ? "" : "MiniPerf runtime assertion failed";

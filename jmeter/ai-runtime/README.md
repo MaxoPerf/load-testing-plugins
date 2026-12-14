@@ -70,10 +70,24 @@ Each assertion uses one of the distinct IDs supplied to
 `^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`. Use a different ID for each check in a
 thread iteration. The timeout is an integer from 1 to 120000 milliseconds.
 
-The worker sends an authenticated JSON POST to
-`http://127.0.0.1:<port>/evaluate` with the following fields. The thread group
-supplies the scenario name. Thread numbers start at one and each thread's
-iteration counter starts at zero.
+The launcher selects the bridge protocol through `MINIPERF_RUNTIME_PROTOCOL`.
+The worker sends one authenticated JSON POST to `http://127.0.0.1:<port>`
+using the path below.
+
+| Environment value | Path | Verdict check |
+| --- | --- | --- |
+| Unset or `1` | `/evaluate` | The worker checks the HTTP status and verdict body. |
+| `2` | `/v2/evaluate` | The bridge must also echo the exact `X-MiniPerf-Attempt` header once. |
+
+For version 2 the assertion generates a fresh, cryptographically random
+32-character lowercase hexadecimal value for each observation. Keep this
+header out of logs. A missing, repeated or mismatched echo fails the sample
+and stops the thread. An empty or unknown protocol value fails before the
+bridge call. The worker never retries with a different protocol.
+
+Both versions use the same request body. The thread group supplies the
+scenario name. Thread numbers start at one and each thread's iteration
+counter starts at zero.
 
 ```json
 {"stepId":"order.confirm","vu":1,"iteration":0,"scenario":"Checkout","status":201,"body":"Order confirmed for one book"}

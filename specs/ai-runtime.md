@@ -21,8 +21,25 @@ port. Pass the decimal port as `MINIPERF_RUNTIME_PORT` and a fresh random
 the worker process alone. Never forward provider credentials. Treat the
 test script and plugins as trusted code with access to this grant.
 
-Accept authenticated `POST /evaluate` with `Authorization: Bearer <token>`
-and `Content-Type: application/json`. A request looks like this.
+### Select a protocol
+
+Pass the host’s bridge environment to the worker unchanged. For a custom
+host, select one protocol for the lifetime of the grant. The host must
+accept only that protocol’s endpoint.
+
+| `MINIPERF_RUNTIME_PROTOCOL` | Request | Attempt header |
+| --- | --- | --- |
+| Unset or exactly `1` | `POST /evaluate` | None. Existing hosts and workers keep their original contract. |
+| Exactly `2` | `POST /v2/evaluate` | Required on the request and echoed once on a successful HTTP response. |
+
+An empty string or any other value is invalid. Fail the check without
+dispatching an evaluation. Never probe another endpoint, retry with a
+different protocol or downgrade after an error.
+
+### Request and verdict
+
+Both versions require `Authorization: Bearer <token>` and
+`Content-Type: application/json`. The JSON payload is identical.
 
 ```json
 {"scenario":"checkout","stepId":"delivery","vu":1,"iteration":0,"status":202,"body":"{\"state\":\"scheduled\"}"}
@@ -40,3 +57,26 @@ Return HTTP 200 and a JSON object with just `{"outcome":"pass"}` or
 grants, timeouts and provider errors. A missing verdict fails the check.
 Never repeat the original HTTP request to recover a missing decision.
 Close the listener and discard the grant when the worker exits.
+
+### Bind each version 2 verdict to its observation
+
+1. The worker draws 16 fresh bytes from a cryptographically secure random
+   source for each observation. Encode them as exactly 32 lowercase hex
+   characters and send a single `X-MiniPerf-Attempt` request header.
+2. The host checks the bearer grant, observation identity and header.
+   Reject missing, malformed, duplicate or previously used attempts.
+   Reserve the attempt and the scenario, step, VU and iteration together
+   before invoking the provider. A new attempt cannot authorize a repeated
+   identity. An attempt cannot be reused for a different identity either.
+3. For either a pass or a fail, the host returns HTTP 200 with exactly one
+   `X-MiniPerf-Attempt` response header containing the original value.
+   Keep the single-field verdict JSON unchanged.
+4. Before accepting a verdict the worker checks the header name without
+   regard to case and compares the value exactly. Missing, mismatched,
+   repeated or comma-joined echoes fail the check, even if the body says
+   `pass`.
+
+The attempt identifies one exchange. It grants no permissions and belongs
+only in the bridge headers. Never include it in application requests,
+provider prompts, verdict bodies, logs, metrics or diagnostics. Discard
+the host’s set of used attempts when the grant ends.

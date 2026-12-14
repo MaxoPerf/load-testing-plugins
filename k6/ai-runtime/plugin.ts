@@ -8,6 +8,7 @@ export function k6RuntimePlugin(stepIds:readonly string[],timeoutMs:number):stri
   return String.raw`import http from 'k6/http';
 import exec from 'k6/execution';
 import encoding from 'k6/encoding';
+import crypto from 'k6/crypto';
 import {check,fail} from 'k6';
 
 const steps=new Set(${JSON.stringify(stepIds)});
@@ -58,6 +59,9 @@ function protect(response,token){
 
 function verdict(stepId,response,iteration,scenario){
   const port=__ENV.MINIPERF_RUNTIME_PORT, token=__ENV.MINIPERF_RUNTIME_TOKEN;
+  const protocol=__ENV.MINIPERF_RUNTIME_PROTOCOL;
+  if(protocol!==undefined && protocol!=='1' && protocol!=='2')
+    exec.test.abort('Unsupported MiniPerf runtime protocol');
   const options=exec.test.options;
   if(!steps.has(stepId) || !/^[1-9][0-9]{0,4}$/.test(port) || Number(port)>65535 ||
      !/^[A-Za-z0-9_-]{32,128}$/.test(token) || options.httpDebug || options.hosts ||
@@ -70,14 +74,29 @@ function verdict(stepId,response,iteration,scenario){
   const payload=JSON.stringify({stepId,vu:exec.vu.idInTest,iteration,scenario,status,body});
   if(!fits(payload,131072))exec.test.abort('Oversized MiniPerf runtime request');
 
+  const headers={'Content-Type':'application/json',Authorization:'Bearer '+token};
+  const path=protocol==='2'?'/v2/evaluate':'/evaluate';
+  let attempt;
+  if(protocol==='2'){
+    const bytes=new Uint8Array(crypto.randomBytes(16));
+    if(bytes.length!==16)exec.test.abort('Invalid MiniPerf runtime attempt');
+    attempt=Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+    headers['X-MiniPerf-Attempt']=attempt;
+  }
   // Never send the application's cookies, follow redirects or inherit a discarded response body.
-  const reply=http.post('http://127.0.0.1:'+port+'/evaluate',payload,{
-    headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},
+  const reply=http.post('http://127.0.0.1:'+port+path,payload,{
+    headers,
     timeout:'${timeoutMs}ms',redirects:0,jar:new http.CookieJar(),responseType:'text',
     tags:{name:'__miniperf_runtime',miniperf_internal:'runtime'}
   });
   if(reply.error_code===1050 || reply.status===504)exec.test.abort('MiniPerf runtime bridge timed out');
   if(reply.status!==200)exec.test.abort('MiniPerf runtime bridge unavailable');
+  if(protocol==='2'){
+    // k6 joins repeated response headers with commas. Require one exact value.
+    const echoes=Object.keys(reply.headers).filter(key=>key.toLowerCase()==='x-miniperf-attempt');
+    if(echoes.length!==1 || reply.headers[echoes[0]]!==attempt)
+      exec.test.abort('Invalid MiniPerf runtime acknowledgement');
+  }
   // The bridge has exactly one field. JSON.parse alone accepts duplicate, conflicting outcomes.
   const decision=/^\s*\{\s*"outcome"\s*:\s*"(pass|fail)"\s*\}\s*$/.exec(reply.body);
   if(!decision)exec.test.abort('Invalid MiniPerf runtime verdict');

@@ -8,6 +8,7 @@ export function locustRuntimePlugin(stepIds:readonly string[],timeoutMs:number):
   return String.raw`import json
 import os
 import re
+import secrets
 from contextlib import closing
 from http.client import HTTPConnection
 from http.cookies import SimpleCookie
@@ -82,6 +83,9 @@ def _protect(response, body, token):
 def _verdict(step_id, response, vu, iteration, scenario):
     port = os.environ.get('MINIPERF_RUNTIME_PORT', '')
     token = os.environ.get('MINIPERF_RUNTIME_TOKEN', '')
+    protocol = os.environ.get('MINIPERF_RUNTIME_PROTOCOL', '1')
+    if protocol not in ('1', '2'):
+        raise ValueError()
     if (step_id not in _STEPS or not re.fullmatch(r'[1-9][0-9]{0,4}', port) or int(port) > 65535
             or not re.fullmatch(r'[A-Za-z0-9_-]{32,128}', token)
             or type(vu) is not int or not 1 <= vu <= 9007199254740991
@@ -101,14 +105,23 @@ def _verdict(step_id, response, vu, iteration, scenario):
     if len(payload) > 131072:
         raise ValueError()
 
+    headers = {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token}
+    path = '/evaluate'
+    if protocol == '2':
+        path = '/v2/evaluate'
+        headers['X-MiniPerf-Attempt'] = secrets.token_hex(16)
+
     # A separate, single-use connection bypasses Locust metrics, cookies and proxies.
     # Bound total wait as well as socket inactivity. No redirects or retries.
     with gevent.Timeout(_TIMEOUT, TimeoutError()), closing(HTTPConnection('127.0.0.1', int(port), timeout=_TIMEOUT)) as conn:
-        conn.request('POST', '/evaluate', payload, {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token})
+        conn.request('POST', path, payload, headers)
         with conn.getresponse() as reply:
             if reply.status == 504:
                 raise TimeoutError()
             if reply.status != 200:
+                raise ValueError()
+            if protocol == '2' and (reply.headers.defects or
+                                    reply.headers.get_all('X-MiniPerf-Attempt') != [headers['X-MiniPerf-Attempt']]):
                 raise ValueError()
             data = reply.read(257)
             match = re.fullmatch(rb'\s*\{\s*"outcome"\s*:\s*"(pass|fail)"\s*\}\s*', data)

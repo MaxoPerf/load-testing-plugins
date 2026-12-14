@@ -42,6 +42,10 @@ public class DeliverySimulation extends Simulation {
 
 Start the bridge before running Gatling. Have its host pass `MINIPERF_RUNTIME_PORT` and `MINIPERF_RUNTIME_TOKEN` to the Gatling process for this run only. The port belongs to the bridge on `127.0.0.1`, separate from the application on port 8080. Keep credentials, provider configuration and assertion instructions on the host. Never put a provider key in the simulation. The bridge can share response evidence with its configured provider, so review the target and data before enabling this step.
 
+Choose the bridge protocol on the host before launching Gatling. Leave `MINIPERF_RUNTIME_PROTOCOL` unset or set it to `1` for the original `POST /evaluate` endpoint. Set it to `2` only with a bridge that supports `POST /v2/evaluate`. An empty or unknown version stops startup.
+
+In version 2, the plugin generates a fresh 32-character lowercase hexadecimal `X-MiniPerf-Attempt` header for every observation, including each check of a shared response. The bridge must echo the exact value in a single response header and return HTTP 200 with only `{"outcome":"pass"}` or `{"outcome":"fail"}`. A missing, duplicate or mismatched echo fails the evaluation. The plugin never falls back to version 1. Keep attempt headers out of logs.
+
 With a Gatling Maven project, run this command in the bridge-authorized environment.
 
 ```bash

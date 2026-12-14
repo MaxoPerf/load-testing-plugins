@@ -129,9 +129,16 @@ and budget before allowing a provider call.
   Supported media types are plain text, JSON and `application/*+json`. A missing
   content type is allowed. Keep sensitive data out of response bodies.
 - The worker sends status, body and check identity to `127.0.0.1` using
-  `MINIPERF_RUNTIME_PORT` and `MINIPERF_RUNTIME_TOKEN`. Headers stay local.
+  `MINIPERF_RUNTIME_PORT` and `MINIPERF_RUNTIME_TOKEN`. Target headers stay local.
   Keep the host in the worker's network namespace and never log the token.
   Bridge traffic adds no extra Locust HTTP sample.
+- Pass through the bridge's `MINIPERF_RUNTIME_PROTOCOL` setting. An unset
+  variable or `1` uses `POST /evaluate`. With `2`, the worker sends each
+  observation to `POST /v2/evaluate` with a fresh random 32-character lowercase
+  hex `X-MiniPerf-Attempt`. The bridge must echo that value exactly once
+  and return only `{"outcome":"pass"}` or `{"outcome":"fail"}`. Keep attempt
+  values out of logs. Empty or unknown versions stop the test before dispatch.
+  A missing, duplicate or mismatched echo stops the test without retry or fallback.
 - A failed assertion marks the request failed and ends the current task.
   Invalid evidence, a timeout or a bridge error stops the test. Let Locust
   handle these exceptions.
