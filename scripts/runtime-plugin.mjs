@@ -45,6 +45,16 @@ if (feature === 'correlation') {
       assert.throws(() => current.request('GET',url,{ref:'order'},params));
     }
     assert.equal(calls.length, 4);
+    const redirect = factory();
+    const selector = {order:{location:'orderId'}};
+    redirect.extract({url,headers:{Location:'/done?orderId=A%2B%26%3D+%25'}},selector);
+    redirect.request('GET',url,{ref:'order'},params);
+    assert.equal(calls[4][1],url+'?ref=A%2B%26%3D%20%25');
+    for (const location of ['//example.test/?orderId=A','/done?orderId=A&ORDERID=B',
+      '/done?orderId=%GG','/done?orderId=%FF','https://other.invalid/?orderId=A']) {
+      assert.throws(() => factory().extract({url,headers:{location}},selector));
+    }
+    assert.equal(calls.length,5);
     for (const [body, key] of [['{"0":"not an array"}',0],['["bad"]','0'],['["bad"]',-1],['["bad"]',1]]) {
       assert.throws(() => factory().extract({url,body}, {item:[key]}));
     }

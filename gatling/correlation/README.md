@@ -1,6 +1,6 @@
 # Gatling response correlation
 
-Use a public response header or a JSON string as a query parameter in a later request. Each virtual user starts each iteration with an empty set of variables. This helper needs no AI service or credentials.
+Use a public response header, a redirect query field or a JSON string as a query parameter in a later request. Each virtual user starts each iteration with an empty set of variables. This helper needs no AI service or credentials.
 
 ## Prepare the helper
 
@@ -79,9 +79,25 @@ To capture both a response header and a JSON value, pass this JSON as the bindin
 
 The check publishes both variables together. If either extraction fails, both variables are cleared and the failure block skips the dependent lookup.
 
+## Capture a redirect query field
+
+If `/issue` returns HTTP 302 with `Location: /done?orderId=A%2B%26%3D+%25`, use this binding in the example above. Keep `.disableFollowRedirect()` on the protocol. Gatling checks the redirect response without visiting its destination.
+
+```java
+var issue = MiniPerfCorrelation.bind(
+    http("Issue").get("/issue").check(status().is(302)),
+    "{\"extract\":{\"ticket\":{\"location\":\"orderId\"}}}");
+```
+
+The case-sensitive selector reads the decoded value `A+&= %`. Gatling encodes it once when sending the next lookup. Choose the exact status your endpoint returns from 301, 302, 303, 307 or 308. Use only public identifiers. You can combine this selector with JSON and header bindings in the same extraction check.
+
+- Supply exactly one Location header containing 1–4,096 visible ASCII characters. Spaces, commas, fragments and backslashes are forbidden in the raw value.
+- Use a relative path, a query alone or an absolute HTTP or HTTPS URL with the same scheme, host and effective port as the request. Network paths starting with `//` and credentials are rejected.
+- The query must contain 1–128 `name=value` pairs separated by `&`. Names follow the identifier rule below and must be unique ignoring case. Every value must decode to 1–4,096 printable ASCII characters. Encode a literal plus as `%2B` because `+` decodes to a space. Invalid escapes or a missing selected field fail extraction.
+
 ## Binding rules
 
-- `extract` maps each variable to a header object or a JSON path.
+- `extract` maps each variable to a JSON path, a header object or a redirect query selector.
 - For headers, specify only `header` with a lowercase public ID name matching `^x-(?:[a-z][a-z0-9]{0,30}-){1,3}id$`. Matching response names are case-insensitive. Exactly one value must be present, containing 1–4,096 visible ASCII characters with no spaces or commas. Missing or duplicate headers fail the check.
 - JSON paths contain 1–16 segments. Use a string for an object key and an integer from 0 to 65,535 for a zero-based array index. Variable names, keys and query parameter names must match `[a-zA-Z_][a-zA-Z0-9_]{0,63}`.
 - `["orders",0,"id"]` reads the first order’s ID, equivalent to `$.orders[0].id` in MiniPerf YAML. An empty array, an out-of-range index or an object with a `"0"` key in place of an array fails extraction.

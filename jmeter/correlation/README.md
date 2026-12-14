@@ -1,6 +1,6 @@
-# Per-user JSON and response header correlation for Apache JMeter
+# Per-user JSON, header and redirect correlation for Apache JMeter
 
-Use a JSON string or public response header from one HTTP response in a later request's query. Each
+Use a JSON string, public response header or redirect query value in a later request's query. Each
 thread owns its values. The first extraction in each thread iteration clears
 that thread's previous outputs. The Groovy assertion works without a model,
 API key or runtime bridge.
@@ -82,9 +82,43 @@ one assertion with these **Parameters**.
 
 Both values must pass validation before either becomes available.
 
+## Read an ID from a redirect without following it
+
+Suppose an order submission returns this response.
+
+```http
+HTTP/1.1 302 Found
+Location: /done?orderId=A%2B%26%3D+%25
+```
+
+On the producer's HTTP Request, clear both **Redirect Automatically** and
+**Follow Redirects**. Add a Response Assertion for the exact expected code
+(301, 302, 303, 307 or 308). Set the JSR223 Assertion's **Parameters** to
+the following JSON. The field name `orderId` is case-sensitive.
+
+```json
+{"order":{"location":"orderId"}}
+```
+
+Set the later HTTP Request's **Path** to `/consume?id=${mp_query_value_order}`.
+The assertion decodes `A+&= %` and encodes it once for reuse. The next
+request goes to `/consume?id=A%2B%26%3D%20%25`. No request goes to `/done`.
+
+- Supply exactly one `Location` field. Relative paths, query-only targets
+  and absolute HTTP(S) URLs on the producer's origin are supported. The
+  scheme, hostname and effective port must match. Credentials, network
+  paths starting with `//`, fragments, backslashes and raw commas fail.
+- The raw value must be 1–4096 visible ASCII characters. Include 1–128
+  `name=value` pairs separated by `&`. Names must be literal identifiers
+  matching `[A-Za-z_][A-Za-z0-9_]{0,63}`, unique even when ignoring case.
+- Every value must decode to 1–4096 printable ASCII characters. A literal
+  `+` decodes to a space. Encode a plus as `%2B` and an ampersand as `%26`.
+  Malformed escapes or a missing selected field fail the entire assertion,
+  including any other header or JSON captures in the same mapping.
+
 ## Limits and failure behavior
 
-- Each path has 1–16 segments. Strings select object keys. Output names
+- Each JSON path has 1–16 segments. Strings select object keys. Output names
   and keys match `[A-Za-z_][A-Za-z0-9_]{0,63}`. Integers select array
   elements by zero-based index from 0 to 65535. Missing entries, mismatched
   container types and expressions fail extraction.

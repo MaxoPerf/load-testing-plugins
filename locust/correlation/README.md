@@ -1,4 +1,4 @@
-# Correlate JSON values and response headers in Locust
+# Reuse JSON values, headers and redirect parameters in Locust
 
 Extract public identifiers from an API response and pass them to the next HTTP
 request as encoded query parameters. Each task creates its own variables.
@@ -22,8 +22,9 @@ JS
 
 ## Run a native example
 
-Start this small local service in a separate terminal. It returns an ID with
-characters that need URL encoding and checks the decoded query.
+Start this local service in a separate terminal. The book lookup returns a
+303 with a public order ID in `Location`, an edition ID in `X-Edition-Id` and
+a book ID in JSON. The price endpoint checks all three decoded values.
 
 ```bash
 node --input-type=module <<'JS'
@@ -32,11 +33,16 @@ const id = 'edition + paperback & 2/3';
 createServer((req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1');
   if (url.pathname === '/book') {
-    res.writeHead(200, {'Content-Type': 'application/json', 'X-Edition-Id': 'print+2'});
+    res.writeHead(303, {
+      'Content-Type': 'application/json',
+      'X-Edition-Id': 'print+2',
+      Location: '/done?orderId=A%2B%26%3D+%25',
+    });
     return res.end(JSON.stringify({ editions: [{ id }] }));
   }
   const ok = url.pathname === '/price' && url.searchParams.get('bookId') === id
-    && url.searchParams.get('editionId') === 'print+2';
+    && url.searchParams.get('editionId') === 'print+2'
+    && url.searchParams.get('orderId') === 'A+&= %';
   res.writeHead(ok ? 200 : 400).end();
 }).listen(8787, '127.0.0.1');
 JS
@@ -57,17 +63,18 @@ class Reader(HttpUser):
         variables = {}
         with self.client.get("/book", name="book", catch_response=True,
                              allow_redirects=False, timeout=5) as response:
-            if response.status_code != 200:
+            if response.status_code != 303:
                 response.failure("Book lookup failed")
                 return
             extract(response, {
                 "book": ["editions", 0, "id"],
                 "edition": {"header": "x-edition-id"},
+                "order": {"location": "orderId"},
             }, variables)
             response.success()
 
-        with self.client.get("/price", name="price", catch_response=True,
-                             params=query({"bookId": "book", "editionId": "edition"}, variables),
+        params = query({"bookId": "book", "editionId": "edition", "orderId": "order"}, variables)
+        with self.client.get("/price", name="price", catch_response=True, params=params,
                              allow_redirects=False, timeout=5) as response:
             if response.status_code != 200:
                 response.failure("Price lookup failed")
@@ -79,17 +86,32 @@ class Reader(HttpUser):
 locust -f locustfile.py --headless -u 2 -r 2 -t 5s --only-summary --host http://127.0.0.1:8787
 ```
 
-Expect successful samples named `book` and `price`. Change the index from
+Expect successful samples named `book` and `price`. Locust never requests
+`/done`. The plugin decodes `A%2B%26%3D+%25` to `A+&= %` and Locust encodes
+it once for the price query. Change the index from
 `0` to `1` in the extraction and rerun. The only edition is at index zero. The book
 request fails and Locust skips the price lookup. Stop the service with Ctrl+C.
 
 ## Contract
 
 - Call `extract(response, specs, variables)` inside a `catch_response=True`
-  block after checking status. Map each variable to a JSON path or a header.
+  block after checking status. Map each variable to a JSON path, a response
+  header or a query field from `Location`.
   For a header-only response use
   `extract(response, {"order": {"header": "x-order-id"}}, variables)`.
   The plugin skips body parsing in this case.
+- To capture a public redirect parameter, use `{"location": "orderId"}`.
+  Check the expected 301, 302, 303, 307 or 308 status and keep
+  `allow_redirects=False`. A redirect-only capture skips JSON parsing.
+  Accept exactly one `Location` field of 1–4,096 visible ASCII characters
+  without spaces, commas, fragments or backslashes. Use a relative target
+  such as `?orderId=42` or an absolute HTTP(S) URL with the same scheme,
+  hostname and effective port. Credentials and `//host` targets fail.
+- The redirect query must have 1–128 `key=value` pairs separated by `&`.
+  Keys are literal identifiers matching `[A-Za-z_][A-Za-z0-9_]{0,63}`.
+  Selection is case-sensitive. Duplicate keys, even with different casing,
+  fail the entire capture. Every value must decode to 1–4,096 printable
+  ASCII characters. Use `+` for a space and `%2B` for a literal plus.
 - Use a lowercase header name matching `^x-(?:[a-z][a-z0-9]{0,30}-){1,3}id$`.
   The response must have exactly one matching field, ignoring case. Use
   1–4,096 visible ASCII characters with no spaces or commas. Missing, repeated

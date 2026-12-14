@@ -67,3 +67,29 @@ names. When calling a plugin directly, validate public names before binding.
 Match names case-insensitively. Require exactly one value of 1–4096 visible
 ASCII characters without spaces or commas. A header-only rule can read an
 empty or non-JSON response. Mixed captures must all succeed before reuse.
+
+## Read a redirect without following it
+
+For a 303 response with `Location: /done?orderId=A%2B%26%3D+%25`, use the
+following steps. Only the two authored URLs receive traffic.
+
+```yaml
+# Resolve the public query field on the response, then encode it once on reuse.
+- request:
+    url: https://shop.example/issue
+    status: 303
+    extract:
+      order: {location: orderId}
+- request:
+    url: https://shop.example/check
+    status: 200
+    query: {ref: '${order}'}  # Decoded value is "A+&= %"
+```
+
+Record a single `responseHeaders.Location` to discover a `location:orderId`
+candidate. Accept only public names. Status must be 301, 302, 303, 307 or
+308. A relative or same-origin URL can supply the field. Omit credentials,
+fragments, backslashes and raw commas. Use up to 128 distinct ASCII identifier
+keys and printable query values. Duplicate fields or names, missing values
+and invalid encoding stop dependent traffic. The model reviews the selector
+name. Replay uses fresh values from each user's own response.
