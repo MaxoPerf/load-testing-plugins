@@ -34,6 +34,17 @@ if (feature === 'correlation') {
     indexed.extract({url, body: '[{"items":[{"id":"first"},{"id":"second"}]}]'}, { item: [0,'items',1,'id'] });
     indexed.request('GET', url, {id:'item'}, params);
     assert.equal(calls[2][1], url+'?id=second');
+    const rule = { order: {header:'x-order-id'} };
+    const mixed = factory();
+    mixed.extract({url, headers:{'X-Order-ID':'a+&'}, body:'{"item":"b"}'}, {...rule, item:['item']});
+    mixed.request('GET', url, {ref:'order',line:'item'}, params);
+    assert.equal(calls[3][1], url+'?ref=a%2B%26&line=b');
+    for (const value of ['', 'a,b', 'a b', 'a'.repeat(4097)]) {
+      const current = factory();
+      assert.throws(() => current.extract({url,headers:{'X-Order-Id':value}},rule));
+      assert.throws(() => current.request('GET',url,{ref:'order'},params));
+    }
+    assert.equal(calls.length, 4);
     for (const [body, key] of [['{"0":"not an array"}',0],['["bad"]','0'],['["bad"]',-1],['["bad"]',1]]) {
       assert.throws(() => factory().extract({url,body}, {item:[key]}));
     }

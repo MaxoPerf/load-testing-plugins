@@ -9,13 +9,13 @@ correlation plugins extract the actual value at execution time for each user.
 1. Capture the same sequence twice with different references. Remove sensitive
    material before storing recordings. Keep the order and HTTP statuses intact.
 2. Run `miniperf plan api.yaml --correlate visits.json --output review.json`. MiniPerf
-   looks for string values in earlier JSON objects that reappear in a later
+   looks for string values in earlier JSON bodies or public ID headers that reappear in a later
    query parameter on the same origin and change across recordings.
 3. For an optional AI review, append `--compile-provider local --compile-model local --compile-endpoint http://127.0.0.1:8080/v1` for a compatible server.
    Only candidate metadata goes to the model. Review the field and request
    names first. The model can select existing candidates. It cannot change
    a URL or supply executable code.
-4. Review the producer, JSON path, consumer and parameter. If the order and
+4. Review the producer, JSON path or header, consumer and parameter. If the order and
    customer IDs both match, inspect another visit before choosing. Apply only
    the intended mapping with `miniperf compile api.yaml --correlate visits.json --approve-correlation review.json --accept-correlation 1 --output reviewed`.
    Inspect the resulting YAML and lock. Re-run discovery if input files change.
@@ -35,3 +35,35 @@ Use nonempty strings of up to 4,096 UTF-8 bytes from JSON objects of at most
 requests for that iteration. Never use a previous iteration's value as a
 fallback. Keep credentials and personal information out of query strings.
 The application, proxies and engine logs may record the complete URL.
+
+## Reuse a public response ID
+
+When the server sends `X-Order-Id`, save its value for the next request.
+This example also reads a line ID from the same response.
+
+```yaml
+# Place these steps in one HTTP scenario.
+- request:
+    url: https://shop.example/orders
+    status: 200
+    extract:
+      order: {header: X-Order-Id}
+      line: '$.lines[0].id'
+- request:
+    url: https://shop.example/status
+    status: 200
+    query:  # Both values come from this user's current iteration.
+      ref: '${order}'
+      item: '${line}'
+```
+
+For discovery, include a `responseHeaders` string mapping on the producer in
+each recording. Record only the public fields needed by the test. The review
+shows `header:x-order-id`. The plugin receives `{"header":"x-order-id"}`.
+Use one to three alphanumeric segments between `x-` and `-id`, each beginning
+with a letter and containing up to 31 characters. MiniPerf rejects sensitive
+names. When calling a plugin directly, validate public names before binding.
+
+Match names case-insensitively. Require exactly one value of 1–4096 visible
+ASCII characters without spaces or commas. A header-only rule can read an
+empty or non-JSON response. Mixed captures must all succeed before reuse.
