@@ -17,12 +17,13 @@ import gevent
 from locust import events
 from locust.clients import ResponseContextManager
 from locust.contrib.fasthttp import FastResponse
-from locust.exception import RescheduleTask, StopTest
+from locust.exception import RescheduleTask, StopTest, StopUser
 
 _STEPS = frozenset(${JSON.stringify(stepIds)})
 _TIMEOUT = ${timeoutMs} / 1000
 _PRIVATE = re.compile(r'password|passwd|passcode|secret|token|authorization|cookie|credential|api[-_ ]?key|private[-_ ]?key|access[-_ ]?key|session|signature|^pwd$', re.I)
 _environment = None
+_STOP = object()
 
 
 @events.init.add_listener
@@ -80,7 +81,7 @@ def _protect(response, body, token):
         inspect(json.loads(body, parse_constant=invalid_constant))
 
 
-def _verdict(step_id, response, vu, iteration, scenario):
+def _verdict(step_id, response, vu, iteration, scenario, action):
     port = os.environ.get('MINIPERF_RUNTIME_PORT', '')
     token = os.environ.get('MINIPERF_RUNTIME_TOKEN', '')
     protocol = os.environ.get('MINIPERF_RUNTIME_PROTOCOL', '1')
@@ -123,21 +124,34 @@ def _verdict(step_id, response, vu, iteration, scenario):
             if protocol == '2' and (reply.headers.defects or
                                     reply.headers.get_all('X-MiniPerf-Attempt') != [headers['X-MiniPerf-Attempt']]):
                 raise ValueError()
-            data = reply.read(257)
+            limit = 16384 if action else 256
+            data = reply.read(limit + 1)
+            if len(data) > limit or reply.length not in (0, None):
+                raise ValueError()
+            if data == b'{"outcome":"stop"}':
+                return _STOP
+            if action:
+                # act, type and read accept only their own kind of answer.
+                answer = json.loads(data.decode('utf-8'))
+                keys = ['outcome', 'value'] if action == 'read' else ['outcome', 'method', 'url']
+                if (list(answer) != keys or answer['outcome'] != ('value' if action == 'read' else 'request')
+                        or not all(isinstance(answer[key], str) for key in keys)):
+                    raise ValueError()
+                return answer['value'] if action == 'read' else answer
             match = re.fullmatch(rb'\s*\{\s*"outcome"\s*:\s*"(pass|fail)"\s*\}\s*', data)
-            if not match or len(data) > 256 or reply.length not in (0, None):
+            if not match:
                 raise ValueError()
             return match.group(1) == b'pass'
 
 
-def evaluate(step_id, response, vu, iteration, scenario):
+def evaluate(step_id, response, vu, iteration, scenario, action=None):
     """Call inside a with-block with catch_response=True. Failure ends the task."""
     entered = (getattr(response, '_entered', False) and getattr(response, '_catch_response', False)
                and not getattr(response.request_meta['response'], '_miniperf_reported', False))
     try:
         if not entered:
             raise ValueError()
-        passed = _verdict(step_id, response, vu, iteration, scenario)
+        result = _verdict(step_id, response, vu, iteration, scenario, action)
     except Exception as error:
         # Never pass provider text, the token or native exception details to the report.
         message = 'MiniPerf runtime bridge timed out' if isinstance(error, TimeoutError) else 'MiniPerf runtime evaluation failed'
@@ -147,8 +161,13 @@ def evaluate(step_id, response, vu, iteration, scenario):
             _environment.process_exit_code = 1
             gevent.spawn(_environment.runner.quit)
         raise StopTest(message) from None
-    if not passed:
+    if result is _STOP:
+        # The host is stopping the run. Report this request and end this user.
+        response.success()
+        raise StopUser()
+    if result is False:
         response.failure('MiniPerf runtime assertion failed')
         raise RescheduleTask()
+    return result
 `;
 }

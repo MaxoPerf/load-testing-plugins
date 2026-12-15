@@ -15,7 +15,7 @@ const steps=new Set(${JSON.stringify(stepIds)});
 const metric='checks{miniperf_internal:runtime}';
 export const runtimeThresholds={[metric]:['rate==1']};
 
-function fits(value,limit){
+export function fits(value,limit){
   if(typeof value!=='string'||value.length>limit)return false;
   // Each UTF-16 code unit needs at most three bytes. Measure only near the limit.
   return value.length*3<=limit || Math.floor(encoding.b64encode(value,'rawstd').length*3/4)<=limit;
@@ -57,7 +57,7 @@ function protect(response,token){
   }
 }
 
-function verdict(stepId,response,iteration,scenario){
+function verdict(stepId,response,iteration,scenario,action){
   const port=__ENV.MINIPERF_RUNTIME_PORT, token=__ENV.MINIPERF_RUNTIME_TOKEN;
   const protocol=__ENV.MINIPERF_RUNTIME_PROTOCOL;
   if(protocol!==undefined && protocol!=='1' && protocol!=='2')
@@ -97,6 +97,15 @@ function verdict(stepId,response,iteration,scenario){
     if(echoes.length!==1 || reply.headers[echoes[0]]!==attempt)
       exec.test.abort('Invalid MiniPerf runtime acknowledgement');
   }
+  if(action){
+    // act, type and read accept only their own kind of answer.
+    const answer=JSON.parse(reply.body);
+    const expected=action==='read'?['outcome','value']:['outcome','method','url'];
+    if(answer.outcome!==(action==='read'?'value':'request') || Object.keys(answer).join()!==expected.join() ||
+       expected.some(key=>typeof answer[key]!=='string'))
+      exec.test.abort('Invalid MiniPerf runtime answer');
+    return answer;
+  }
   // The bridge has exactly one field. JSON.parse alone accepts duplicate, conflicting outcomes.
   const decision=/^\s*\{\s*"outcome"\s*:\s*"(pass|fail)"\s*\}\s*$/.exec(reply.body);
   if(!decision)exec.test.abort('Invalid MiniPerf runtime verdict');
@@ -104,12 +113,13 @@ function verdict(stepId,response,iteration,scenario){
 }
 
 // The exporter preserves MiniPerf's original name and per-user iteration.
-export function evaluate(stepId,response,iteration=exec.scenario.iterationInTest,scenario=exec.scenario.name){
-  let passed;
-  try { passed=verdict(stepId,response,iteration,scenario); }
+export function evaluate(stepId,response,iteration=exec.scenario.iterationInTest,scenario=exec.scenario.name,action){
+  let result;
+  try { result=verdict(stepId,response,iteration,scenario,action); }
   catch { exec.test.abort('MiniPerf runtime evaluation failed'); }
-  if(!check(passed,{['MiniPerf runtime '+stepId]:value=>value===true},{miniperf_internal:'runtime'}))
+  if(!check(result,{['MiniPerf runtime '+stepId]:value=>value!==false},{miniperf_internal:'runtime'}))
     fail('MiniPerf runtime assertion failed');
+  return result;
 }
 `;
 }

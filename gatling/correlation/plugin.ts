@@ -33,6 +33,14 @@ public final class MiniPerfCorrelation {
     return session.set(KEY,new MiniPerfCorrelation());
   }
 
+  // A value that runtime AI read. A later query sends it like an extracted one.
+  public static Session store(Session session, String name, String value) {
+    MiniPerfCorrelation state = session.get(KEY);
+    if (state == null) throw new IllegalStateException("Missing correlation state");
+    state.values.put(identifier(name),value);
+    return session;
+  }
+
   private static String value(Session session, String name) {
     MiniPerfCorrelation state = session.get(KEY);
     if (state == null || !state.values.containsKey(name))
