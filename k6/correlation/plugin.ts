@@ -186,7 +186,13 @@ export function createCorrelation() {
     }
   }
 
-  return { extract, request, bind };
+  // True when the extracted value equals the literal. An unbound name never matches.
+  function is(name, expected) {
+    const value = values.get(name);
+    return !!value && value.encoded === encodeURIComponent(expected);
+  }
+
+  return { extract, request, bind, is };
 }
 `;
 }
