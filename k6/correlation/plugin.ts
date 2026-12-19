@@ -175,7 +175,24 @@ export function createCorrelation() {
     } catch { reject(); }
   }
 
-  return { extract, request };
+  // A value that runtime AI read from a response of the given origin.
+  function bind(name, value, url) {
+    try {
+      if (values.has(name) || !fits(value, 4096)) throw Error();
+      values.set(name, { source: origin(url), encoded: encodeURIComponent(value) });
+    } catch {
+      values.clear();
+      reject();
+    }
+  }
+
+  // True when the extracted value equals the literal. An unbound name never matches.
+  function is(name, expected) {
+    const value = values.get(name);
+    return !!value && value.encoded === encodeURIComponent(expected);
+  }
+
+  return { extract, request, bind, is };
 }
 `;
 }

@@ -1,12 +1,15 @@
 /** Standalone JSR223 Assertion (Groovy). Pass one step ID in Parameters.
  * The launcher supplies bridge credentials only in the worker environment. */
-export function jmeterRuntimePlugin(stepIds:readonly string[],timeoutMs:number):string {
+export function jmeterRuntimePlugin(stepIds:readonly string[],timeoutMs:number,
+    /** act, type and read steps. Every other step is an assertion. */
+    actions:Record<string,{action:'act'|'type'|'read';save?:string}>={}):string {
   if(!Array.isArray(stepIds)||!stepIds.length||new Set(stepIds).size!==stepIds.length||
      Array.from(stepIds).some(id=>typeof id!=='string'||!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(id)))
     throw Error('Expected distinct JMeter runtime step IDs');
   if(!Number.isInteger(timeoutMs)||timeoutMs<1||timeoutMs>120000)
     throw Error('Invalid JMeter runtime timeout');
   return String.raw`import com.fasterxml.jackson.core.JsonToken
+import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.ObjectMapper
 import groovy.transform.CompileStatic
 import groovy.transform.Field
@@ -23,7 +26,9 @@ import java.util.concurrent.*
 class RuntimeVerdict implements HttpResponse.BodySubscriber<byte[]> {
     final CompletableFuture<byte[]> result = new CompletableFuture<byte[]>()
     final ByteArrayOutputStream bytes = new ByteArrayOutputStream()
+    final int limit
     Flow.Subscription subscription
+    RuntimeVerdict(int limit) { this.limit = limit }
     CompletionStage<byte[]> getBody() { result }
     void onSubscribe(Flow.Subscription sub) {
         subscription = sub
@@ -32,7 +37,7 @@ class RuntimeVerdict implements HttpResponse.BodySubscriber<byte[]> {
     void onNext(List<ByteBuffer> buffers) {
         for (ByteBuffer buffer : buffers) {
             int length = buffer.remaining()
-            if (length > 256 - bytes.size()) {
+            if (length > limit - bytes.size()) {
                 subscription.cancel()
                 result.completeExceptionally(new IOException())
                 return
@@ -49,6 +54,15 @@ class RuntimeVerdict implements HttpResponse.BodySubscriber<byte[]> {
 @Field static final Set steps = ${JSON.stringify(stepIds)} as Set
 @Field static final SecureRandom attempts = new SecureRandom()
 @Field static final ObjectMapper json = new ObjectMapper()
+@Field static final ObjectMapper strict = new ObjectMapper()
+    .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+    .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+@Field static final Map actions = (Map) new ObjectMapper().readValue(${JSON.stringify(JSON.stringify(actions))}, Map)
+
+static String origin(URL url) {
+    int port = url.getPort() < 0 ? url.getDefaultPort() : url.getPort()
+    return (url.getProtocol() + '://' + url.getHost()).toLowerCase(Locale.ROOT) + ':' + port
+}
 @Field static final HttpClient bridge = HttpClient.newBuilder()
     .proxy(HttpClient.Builder.NO_PROXY).version(HttpClient.Version.HTTP_1_1)
     .followRedirects(HttpClient.Redirect.NEVER).build()
@@ -107,6 +121,7 @@ void protect(sample, String token, String body) {
 }
 
 // Do not spend a grant on a sample whose status or earlier live check failed.
+if (SampleResult.isStopThread()) return
 if (SampleResult.getAssertionResults().any { it.isFailure() || it.isError() }) {
     if (!SampleResult.isStopThread()) SampleResult.setStartNextThreadLoop(true)
     return
@@ -150,7 +165,8 @@ try {
         builder.header('X-MiniPerf-Attempt', attempt)
     }
     def request = builder.timeout(Duration.ofMillis(${timeoutMs})).POST(HttpRequest.BodyPublishers.ofByteArray(payload)).build()
-    def pending = bridge.sendAsync(request, { info -> new RuntimeVerdict() } as HttpResponse.BodyHandler)
+    def step = actions.get(Parameters)
+    def pending = bridge.sendAsync(request, { info -> new RuntimeVerdict(step ? 16384 : 256) } as HttpResponse.BodyHandler)
     def reply
     try {
         reply = pending.get(${timeoutMs}, TimeUnit.MILLISECONDS)
@@ -165,6 +181,36 @@ try {
         if (echoed.size() != 1 || echoed.get(0) != attempt) return
     }
     String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(reply.body())).toString()
+    // The host is stopping the run. Keep this sample and end this thread.
+    if (text == '{"outcome":"stop"}') {
+        SampleResult.setStopThread(true)
+        failure = null
+        return
+    }
+    if (step) {
+        // act, type and read accept only their own kind of answer.
+        def answer = strict.readTree(text)
+        boolean read = step.action == 'read'
+        List keys = read ? ['outcome', 'value'] : ['outcome', 'method', 'url']
+        if (answer == null || !answer.isObject() || answer.fieldNames().toList() != keys ||
+                !keys.every { answer.get(it).isTextual() } ||
+                answer.get('outcome').textValue() != (read ? 'value' : 'request')) return
+        if (read) {
+            String value = answer.get('value').textValue()
+            if (!value || !StandardCharsets.UTF_8.newEncoder().canEncode(value) ||
+                    value.getBytes(StandardCharsets.UTF_8).length > 4096) return
+            // The same encoding as an extracted value, so a later query can use it.
+            vars.put('mp_query_value_' + step.save,
+                URLEncoder.encode(value, 'UTF-8').replace('+', '%20').replace('*', '%2A').replace('%7E', '~'))
+        } else {
+            String target = answer.get('url').textValue()
+            vars.put('mp_next_method', answer.get('method').textValue())
+            vars.put('mp_next_url', target)
+            vars.put('mp_next_same', String.valueOf(origin(SampleResult.getURL()) == origin(new URL(target))))
+        }
+        failure = null
+        return
+    }
     def decision = text =~ /[ \t\r\n]*\{[ \t\r\n]*"outcome"[ \t\r\n]*:[ \t\r\n]*"(pass|fail)"[ \t\r\n]*\}[ \t\r\n]*/
     if (!decision.matches()) return
     negative = decision.group(1) == 'fail'
