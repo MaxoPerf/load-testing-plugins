@@ -1,0 +1,292 @@
+/** Shared by the Node browser exporters. Each engine supplies its own native driver. */
+export function nodeControlPlugin():string {
+  return String.raw`
+import {randomUUID} from 'node:crypto';
+import {createReadStream,writeSync} from 'node:fs';
+import {setTimeout as delay} from 'node:timers/promises';
+const journey=name=>import(new URL(name,new URL(runtimeModule,import.meta.url)));
+const {parseStrictJson}=await journey('strict-json.js');
+const stop=new AbortController();
+for(const name of ['SIGINT','SIGTERM'])process.on(name,()=>stop.abort());
+const port=process.env.MINIPERF_RUNTIME_PORT,token=process.env.MINIPERF_RUNTIME_TOKEN;
+const protocol=process.env.MINIPERF_RUNTIME_PROTOCOL;
+if((protocol!==undefined&&protocol!=='3')||!port||!/^[1-9][0-9]{0,4}$/.test(port)||Number(port)>65535||!token)
+  throw Error('Invalid runtime host');
+delete process.env.MINIPERF_RUNTIME_TOKEN;
+delete process.env.MINIPERF_RUNTIME_PORT;
+const endpoint='http://127.0.0.1:'+port+'/v3/control';
+
+async function readJson(stream){
+  const chunks=[];
+  let size=0;
+  for await(const chunk of stream){
+    size+=chunk.byteLength;
+    if(size>65536)throw Error('Runtime input too large');
+    chunks.push(chunk);
+  }
+  return parseStrictJson(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));
+}
+const secrets=await readJson(createReadStream('',{fd:3,signal:AbortSignal.any([stop.signal,AbortSignal.timeout(20000)])}));
+if(!Array.isArray(secrets)||!secrets.every(value=>typeof value==='string'))throw Error('Invalid secret input');
+
+async function frame(kind,fields,signal=stop.signal){
+  signal.throwIfAborted();
+  const body=JSON.stringify({schemaVersion:3,kind,...fields});
+  if(Buffer.byteLength(body)>2*1024*1024)throw Error('Runtime frame too large');
+  const response=await fetch(endpoint,{method:'POST',redirect:'error',body,
+    headers:{'content-type':'application/json',authorization:'Bearer '+token},
+    signal:AbortSignal.any([signal,AbortSignal.timeout(20000)])});
+  if(response.status!==200||!response.body){
+    await response.body?.cancel();
+    throw Error('Runtime host rejected '+kind);
+  }
+  const reply=await readJson(response.body);
+  if(reply?.schemaVersion!==3||(kind==='observation'?
+    reply.kind!=='decision'||Object.keys(reply).length!==4||!Object.hasOwn(reply,'value')||reply.observationId!==fields.observationId:
+    reply.kind!=='acknowledgement'||Object.keys(reply).length!==2))
+    throw Error('Invalid runtime host response');
+  return reply;
+}
+await frame('handshake',{capability:'aiControlV1'});
+
+async function runControls(rows,driver,{user=1,iteration=1}={}){
+  const scope={user:{id:user},iteration:{id:iteration}};
+  const {condition}=await journey('conditions.js');
+  const {assign}=await journey('variables.js');
+  async function walk(items,loop,signal){
+    for(const row of items){
+      signal.throwIfAborted();
+      scope.step={};
+      if(row.kind==='ifValue'){
+        const yes=condition(row.condition)(scope);
+        await walk(yes?row.then:row.else,loop,signal);
+      }else if(row.kind==='assert'){
+        if(!condition(row.condition)(scope))throw Error('Journey assertion failed');
+      }else if(row.kind==='transaction'){
+        await walk(row.steps,loop,signal);
+      }else if(row.kind==='repeat'){
+        const parent=scope.loop;
+        for(let i=0;i<row.count;i++){
+          scope.loop={index:i,number:i+1,count:row.count,first:i===0,last:i===row.count-1,parent};
+          await walk(row.steps,[...loop,i+1],signal);
+        }
+        scope.loop=parent;
+      }else if(row.node)await visit(row,loop,signal);
+      else if(process.env.MINIPERF_RUNTIME_SAMPLES==='1'){
+        const timestampMs=Date.now(),start=performance.now();
+        let passed=false;
+        try {
+          await driver.action(row,scope,signal);
+          passed=true;
+        }finally{
+          const elapsedMs=Math.round(performance.now()-start);
+          const line=JSON.stringify({timestampMs,elapsedMs,passed,label:row.kind})+'\n';
+          if(writeSync(4,line)!==Buffer.byteLength(line))throw Error('Incomplete action timing');
+        }
+      }else await driver.action(row,scope,signal);
+    }
+    signal.throwIfAborted();
+  }
+
+  async function visit(row,loop,parent){
+    const {node,kind}=row,visitId=randomUUID();
+    await frame('visit-start',{visitId,nodeId:node.id,path:node.path,user,iteration,loop},parent);
+    const signal=node.timeoutMs?AbortSignal.any([parent,AbortSignal.timeout(node.timeoutMs)]):parent;
+    let observationId=null,bodyCount=0,skippedSlots=[],saved;
+    const finish=outcome=>frame('terminal',{visitId,observationId,outcome,bodyCount,skippedSlots},outcome==='passed'?AbortSignal.any([signal,AbortSignal.timeout(5000)]):AbortSignal.timeout(5000));
+    const enterBody=()=>walk(row.steps,[...loop,++bodyCount],signal);
+    async function check(attempt){
+      signal.throwIfAborted();
+      let reply,confirmed=false;
+      const send=async(evidence,active=signal)=>{
+        if(reply||!evidence?.observationId||evidence.mode!=='decide')throw Error('Invalid browser evidence');
+        observationId=evidence.observationId;
+        reply=await frame('observation',{visitId,observationId,attempt,evidence},active);
+        if(node.labels?typeof reply.value!=='string'||!node.labels.includes(reply.value):typeof reply.value!=='boolean')
+          throw Error('RUNTIME_AI_DECISION_INVALID');
+        return reply;
+      };
+      const confirm=async(id,value,active=signal)=>{
+        if(confirmed||!reply||id!==observationId||value!==reply.value)throw Error('RUNTIME_AI_TARGET_CHANGED');
+        await frame('acknowledgement',{visitId,observationId},active);
+        confirmed=true;
+      };
+      const value=await driver.observe(node,send,confirm,signal);
+      signal.throwIfAborted();
+      if(!confirmed||value!==reply.value)throw Error('RUNTIME_AI_RECEIPT_UNCONFIRMED');
+      return value;
+    }
+    try{
+      if(node.destination)assign(scope,node.destination,undefined);
+      if(kind==='if'||kind==='switch')skippedSlots=node.children;
+      const max=node.maxAttempts??1;
+      for(let attempt=1;attempt<=max;attempt++){
+        signal.throwIfAborted();
+        if(kind==='until')await enterBody();
+        const value=await check(attempt);
+        if(kind==='decide'){saved=value;break;}
+        if(kind==='if'||kind==='switch'){
+          const slot=kind==='if'?(value?'then':'else'):'cases.'+value;
+          skippedSlots=node.children.filter(key=>key!==slot);
+          await walk(kind==='if'?row[slot]:row.cases[value],loop,signal);
+          break;
+        }
+        if(kind==='while'){
+          if(!value){if(!bodyCount)skippedSlots=[row.bodySlot];break;}
+          await enterBody();
+        }else if(value)break;
+        if(attempt===max)throw Error('RUNTIME_AI_ATTEMPTS_EXHAUSTED');
+        await delay(node.intervalMs,undefined,{signal});
+      }
+      signal.throwIfAborted();
+    }catch(error){
+      await finish(stop.signal.aborted?'cancelled':'operational_failure');
+      if(stop.signal.aborted)throw Error('RUNTIME_AI_CANCELLED');
+      if(signal.aborted)throw Error('RUNTIME_AI_TIMEOUT');
+      throw error;
+    }
+    await finish('passed');
+    signal.throwIfAborted();
+    if(node.destination)assign(scope,node.destination,saved);
+  }
+  await walk(rows,[],stop.signal);
+}
+`;
+}
+
+interface PlaywrightOptions {
+  origin:string;
+  runtimeModule:string;
+  playwrightModule:string;
+  user?:number;
+  iteration?:number;
+}
+
+/** Emit a standalone Node module from the reviewed, normalized control tree. */
+export function playwrightRuntimePlugin(steps:unknown[],options:PlaywrightOptions):string {
+  const {origin,runtimeModule,playwrightModule,user=1,iteration=1}=options;
+  const url=new URL(origin);
+  if(!['http:','https:'].includes(url.protocol)||url.origin!==origin)throw Error('Expected canonical reviewed origin');
+  if(![user,iteration].every(n=>Number.isSafeInteger(n)&&n>0))throw Error('Expected positive user and iteration');
+  return `import playwright from ${JSON.stringify(playwrightModule)};
+import {evaluateRuntime} from ${JSON.stringify(runtimeModule)};
+const runtimeModule=${JSON.stringify(runtimeModule)};
+const steps=${JSON.stringify(steps)},origin=${JSON.stringify(origin)};
+${nodeControlPlugin()}
+const {chromium}=playwright;
+const browser=await chromium.launch({headless:true,executablePath:process.env.MINIPERF_TEST_CHROME,
+  handleSIGINT:false,handleSIGTERM:false,timeout:20000});
+try {
+  const context=await browser.newContext({viewport:{width:800,height:600},serviceWorkers:'block'});
+  context.setDefaultTimeout(15000);
+  const {interpolate}=await journey('variables.js');
+  const tabs=[];
+  let page,current,unexpected=false;
+  const allowed=text=>{
+    const url=URL.parse(text);
+    return url&&['http:','https:'].includes(url.protocol)&&url.origin===origin&&!url.username&&!url.password;
+  };
+  function checkPage(){
+    if(unexpected||context.pages().length!==tabs.length||tabs.some(tab=>tab.isClosed())||!allowed(page.url()))
+      throw Error('RUNTIME_AI_TARGET_CHANGED');
+    for(let frame=current;frame;frame=frame.parentFrame())
+      if(frame.isDetached()||!allowed(frame.url()))throw Error('RUNTIME_AI_TARGET_CHANGED');
+  }
+  async function open(){
+    page=await context.newPage();
+    tabs.push(page);
+    current=page.mainFrame();
+    // Playwright routes alone see only the first navigation in a redirect chain.
+    const cdp=await context.newCDPSession(page);
+    cdp.on('Fetch.requestPaused',event=>{
+      const {requestId}=event;
+      const deny=!allowed(event.request.url)||!!event.redirectedRequestId;
+      if(deny)unexpected=true;
+      const request=deny?cdp.send('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'}):
+        cdp.send('Fetch.continueRequest',{requestId});
+      request.catch(()=>{unexpected=true;});
+    });
+    await cdp.send('Fetch.enable',{patterns:[{resourceType:'Document'}]});
+  }
+  function abort(){context.close().catch(()=>{});}
+  async function guarded(signal,work){
+    signal.throwIfAborted();
+    signal.addEventListener('abort',abort,{once:true});
+    try{
+      const value=await work();
+      signal.throwIfAborted();
+      checkPage();
+      return value;
+    }finally{signal.removeEventListener('abort',abort);}
+  }
+  const driver={
+    action(row,scope,signal){
+      return guarded(signal,async()=>{
+        if(row.kind!=='go'||page.url()!=='about:blank')checkPage();
+        switch(row.kind){
+          case 'go':
+          case 'openWindow':
+            if(!allowed(row.url))throw Error('Unapproved navigation');
+            if(row.kind==='openWindow')await open();
+            signal.throwIfAborted();
+            await page.goto(row.url);
+            current=page.mainFrame();
+            break;
+          case 'closeWindow':
+          case 'switchWindow':{
+            const index=row.target===true?tabs.indexOf(page):row.target;
+            if(!tabs[index])throw Error('Missing tab');
+            if(row.kind==='closeWindow'){
+              if(tabs.length===1)throw Error('Cannot close last tab');
+              const [closed]=tabs.splice(index,1);
+              await closed.close();
+              if(page===closed)page=tabs[0];
+            }else page=tabs[index];
+            current=page.mainFrame();
+            await page.bringToFront();
+            break;
+          }
+          case 'switchFrame':{
+            const target=interpolate(row.selector,scope);
+            if(target==='default')current=page.mainFrame();
+            else if(target==='parent')current=current.parentFrame()??page.mainFrame();
+            else{
+              const selector=/^index=\\d+$/.test(target)?current.locator('iframe').nth(Number(target.slice(6))):
+                target.startsWith('name=')?current.locator('iframe[name='+JSON.stringify(target.slice(5))+']'):current.locator(target);
+              const owner=await selector.elementHandle();
+              try{current=await owner.contentFrame();}finally{await owner.dispose();}
+              if(!current)throw Error('Expected child frame');
+            }
+            break;
+          }
+          case 'click':
+            await current.locator(interpolate(row.selector,scope)).click();
+            break;
+          case 'scriptEval':
+            await current.evaluate('(() => {'+row.code+'\\n})()');
+            break;
+          default:throw Error('Invalid browser action');
+        }
+      });
+    },
+    observe(node,send,confirm,signal){
+      return guarded(signal,async()=>{
+        checkPage();
+        // The parent screenshot masks child frames. Never use it to answer
+        // a question asked inside a child frame.
+        if(current!==page.mainFrame())throw Error('RUNTIME_AI_EVIDENCE_UNAVAILABLE');
+        return evaluateRuntime({action:'decide',instruction:'Evaluate the reviewed control'},page,
+          (_instruction,evidence,active)=>send(evidence,active),signal,
+          {requiredOrigin:origin,secrets,labels:node.labels,checkSource:checkPage,confirmControl:confirm});
+      });
+    },
+  };
+  await open();
+  await runControls(steps,driver,${JSON.stringify({user,iteration})});
+}catch(error){
+  // Playwright call logs may include target data. Surface bounded codes only.
+  if(/^RUNTIME_AI_[A-Z_]+$/.test(error?.message))throw error;
+  throw Error('Playwright control failed. Check the reviewed page, action and runtime host.');
+}finally{await browser.close();}
+`;
+}

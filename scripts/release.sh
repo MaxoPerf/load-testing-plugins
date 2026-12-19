@@ -7,7 +7,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 [ $# -eq 2 ] || { echo "usage: $0 <tag> <outdir>" >&2; exit 2; }
 tag="$1"
-if ! [[ "$tag" =~ ^(jmeter|k6|gatling|locust)-([a-z0-9]+(-[a-z0-9]+)*)-v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?)$ ]]; then
+if ! [[ "$tag" =~ ^(k6-browser|selenium|playwright|jmeter|k6|gatling|locust)-([a-z0-9]+(-[a-z0-9]+)*)-v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?)$ ]]; then
   echo "not a release tag: $tag" >&2
   exit 2
 fi

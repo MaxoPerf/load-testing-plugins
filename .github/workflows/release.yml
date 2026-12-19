@@ -5,6 +5,8 @@ name: release
 on:
   push:
     tags:
+      - 'selenium-*-v*'
+      - 'playwright-*-v*'
       - 'jmeter-*-v*'
       - 'k6-*-v*'
       - 'gatling-*-v*'

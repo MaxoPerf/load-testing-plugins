@@ -1,4 +1,4 @@
-# Locust AI runtime assertions
+# Locust AI runtime assertions and decisions
 
 Use `evaluate` inside a Locust request to check a completed API response against a
 reviewed instruction. The MiniPerf host owns instructions, provider credentials
@@ -142,3 +142,48 @@ and budget before allowing a provider call.
 - A failed assertion marks the request failed and ends the current task.
   Invalid evidence, a timeout or a bridge error stops the test. Let Locust
   handle these exceptions.
+
+
+## Choose a branch with version 3
+
+Keep `locustfile.py`, `requests.json` and `miniperf_runtime.py` from the same
+MiniPerf export. Use a host that grants `aiControlV1`. The launcher supplies
+the port, token and `MINIPERF_RUNTIME_PROTOCOL=3`. The assertion launcher
+above supports the earlier protocols. The worker verifies its grant before
+the first application request.
+
+To generate only the control module, copy `plugin.ts` to a new directory
+and run the following command. The empty list means no separate assertions.
+
+```bash
+node --experimental-strip-types --input-type=module <<'JS'
+import { writeFileSync } from 'node:fs';
+import { locustRuntimePlugin } from './plugin.ts';
+writeFileSync('miniperf_runtime.py', locustRuntimePlugin([], 5000, true));
+JS
+```
+
+For example, a host can hold the question for `ready` and evaluate the order
+response. A boolean false selects `pending`. A string or missing
+acknowledgement stops execution.
+
+```python
+from miniperf_runtime import run_controls
+
+def request(step_id):
+    return {"kind": "request", "stepId": step_id}
+
+control = [
+    request("order"),
+    {"kind": "if", "id": "ready", "path": "steps[1]",
+     "children": {"then": [request("receipt")], "else": [request("pending")]}},
+]
+```
+
+Call `run_controls(control, user, iteration, send)` once per task. Use
+one-based user and per-user iteration numbers. The exported `send(node)`
+callback runs the reviewed request for `node["stepId"]` with `self.client`
+and returns its consumed response. For polling it runs the declared
+`node["refresh"]` request under the control ID. Keep redirects disabled.
+Refreshes count as application samples. The worker uses a separate
+connection for `/v3/control`.

@@ -1,4 +1,4 @@
-# MiniPerf runtime assertions for k6
+# MiniPerf runtime assertions and decisions for k6
 
 Use a normal k6 HTTP request to collect a response. Then call `evaluate` to check a condition that needs a fresh decision, such as whether an order message promises delivery. The virtual user waits for the verdict before continuing. The MiniPerf bridge owns the reviewed instructions, provider credentials and decision budget.
 
@@ -103,6 +103,50 @@ Expect four `passed` receipts. Change the fixture's response state to `pending` 
 - Pass the entire `bridge.environment` to k6 as shown above. When `MINIPERF_RUNTIME_PROTOCOL` is absent or `1`, the worker posts to `/evaluate`. With `2`, it posts to `/v2/evaluate` and sends a fresh cryptographically random 32-character lowercase hexadecimal `X-MiniPerf-Attempt` header for each observation. The bridge must echo that value exactly once and return the same single-field verdict, such as `{"outcome":"pass"}`. Missing, duplicate or mismatched echoes abort the run. Empty and unknown protocol versions also abort. There is no fallback. Keep attempt values out of logs.
 - Use a complete UTF-8 response body of at most 32 KiB. Supported media types are `text/plain`, `application/json` and `application/*+json`. A missing content type is allowed. Only share approved evidence. Header and cookie checks cannot identify every sensitive value.
 - The bridge call carries `miniperf_internal=runtime` and `name=__miniperf_runtime`. MiniPerf excludes it from application samples. For native k6 timing thresholds, select the application tag, for example `http_req_duration{name:order}`.
+
+## Choose a branch with version 3
+
+Use the exported `main.js` and `runtime.js` together with a host that grants
+`aiControlV1`. The launcher supplies the port, token and
+`MINIPERF_RUNTIME_PROTOCOL=3`. The assertion launcher above supports the
+earlier protocols. A version 3 script checks the grant before sending the
+first application request.
+
+To generate the control module alone, copy `plugin.ts` to a new directory
+and run the following command. The empty list means no separate assertions.
+
+```bash
+node --experimental-strip-types --input-type=module <<'JS'
+import { writeFileSync } from 'node:fs';
+import { k6RuntimePlugin } from './plugin.ts';
+writeFileSync('runtime.js', k6RuntimePlugin([], 5000, true));
+JS
+```
+
+For example, the following control tree asks the host about the order
+response. The host holds the question for `ready`. A boolean false selects
+`pending`. A string or missing acknowledgement stops execution.
+
+```js
+import { runControls, runtimeThresholds } from './runtime.js';
+
+export const options = { thresholds: runtimeThresholds };
+const request = stepId => ({ kind: 'request', stepId });
+const control = [
+  request('order'),
+  { kind: 'if', id: 'ready', path: 'steps[1]',
+    children: { then: [request('receipt')], else: [request('pending')] } },
+];
+```
+
+Inside the default function call
+`runControls(control, user, iteration, send)` once per iteration. Use
+one-based user and per-user iteration numbers. The exported `send(node,
+deadline)` callback runs the reviewed HTTP step for `node.stepId` and
+returns its response. For polling, it runs the declared `node.refresh`
+request under the control ID. Disable redirects and cap the HTTP timeout
+by the remaining milliseconds until the absolute deadline. Refreshes count
+as application samples. The worker tags calls to `/v3/control` as internal.
 
 ## Build and test
 

@@ -1,6 +1,6 @@
 # MaxoPerf load-testing plugins
 
-Apache-2.0 plugins for Apache JMeter, k6, Gatling and Locust. They work without
+Apache-2.0 plugins for Apache JMeter, k6, Gatling, Locust, Selenium and Playwright. They work without
 MaxoPerf: no telemetry, no phone-home.
 
 | Directory | Plugin |
@@ -10,6 +10,9 @@ MaxoPerf: no telemetry, no phone-home.
 | [`locust/correlation`](locust/correlation) | Reuse rotating JSON fields and public response IDs in Locust query parameters |
 | [`gatling/correlation`](gatling/correlation) | Reuse rotating JSON fields and public response IDs in Gatling query parameters |
 | [`k6/ai-runtime`](k6/ai-runtime) | Check HTTP responses through a local AI runtime in k6 |
+| [`k6-browser/ai-runtime`](k6-browser/ai-runtime) | Browser control generator for k6; qualification pending |
+| [`selenium/ai-runtime`](selenium/ai-runtime) | Browser control generator for Selenium; qualification pending |
+| [`playwright/ai-runtime`](playwright/ai-runtime) | Browser control generator for Playwright; qualification pending |
 | [`jmeter/ai-runtime`](jmeter/ai-runtime) | Check HTTP responses through a local AI runtime in JMeter |
 | [`locust/ai-runtime`](locust/ai-runtime) | Check HTTP responses through a local AI runtime in Locust |
 | [`gatling/ai-runtime`](gatling/ai-runtime) | Check HTTP responses through a local AI runtime in Gatling |

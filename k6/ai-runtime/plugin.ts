@@ -1,6 +1,6 @@
 /** A standalone k6 module. The launcher supplies bridge credentials only to the worker. */
-export function k6RuntimePlugin(stepIds:readonly string[],timeoutMs:number):string {
-  if(!Array.isArray(stepIds)||!stepIds.length||new Set(stepIds).size!==stepIds.length||
+export function k6RuntimePlugin(stepIds:readonly string[],timeoutMs:number,controls=false):string {
+  if(typeof controls!=='boolean'||!Array.isArray(stepIds)||(!stepIds.length&&!controls)||new Set(stepIds).size!==stepIds.length||
      Array.from(stepIds).some(id=>typeof id!=='string'||!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(id)))
     throw Error('Expected distinct k6 runtime step IDs');
   if(!Number.isInteger(timeoutMs)||timeoutMs<1||timeoutMs>120000)
@@ -9,7 +9,7 @@ export function k6RuntimePlugin(stepIds:readonly string[],timeoutMs:number):stri
 import exec from 'k6/execution';
 import encoding from 'k6/encoding';
 import crypto from 'k6/crypto';
-import {check,fail} from 'k6';
+import {check,fail${controls?',sleep':''}} from 'k6';
 
 const steps=new Set(${JSON.stringify(stepIds)});
 const metric='checks{miniperf_internal:runtime}';
@@ -48,7 +48,7 @@ function protect(response,token){
       exec.test.abort('Unsafe MiniPerf runtime evidence');
   }
   inspect(response.body);
-  if((contentType||'').endsWith('json') || /^\s*[\[{"]/.test(response.body)){
+  ${controls?"if(response.request.method==='HEAD' && response.body==='')return;\n  ":''}if((contentType||'').endsWith('json') || /^\s*[\[{"]/.test(response.body)){
     JSON.parse(response.body,(key,value)=>{
       inspect(key);
       if(typeof value==='string')inspect(value);
@@ -59,7 +59,7 @@ function protect(response,token){
 
 function verdict(stepId,response,iteration,scenario,action){
   const port=__ENV.MINIPERF_RUNTIME_PORT, token=__ENV.MINIPERF_RUNTIME_TOKEN;
-  const protocol=__ENV.MINIPERF_RUNTIME_PROTOCOL;
+  const protocol=${controls?"__ENV.MINIPERF_RUNTIME_PROTOCOL==='3'?'2':":''}__ENV.MINIPERF_RUNTIME_PROTOCOL;
   if(protocol!==undefined && protocol!=='1' && protocol!=='2')
     exec.test.abort('Unsupported MiniPerf runtime protocol');
   const options=exec.test.options;
@@ -120,6 +120,123 @@ export function evaluate(stepId,response,iteration=exec.scenario.iterationInTest
   if(!check(result,{['MiniPerf runtime '+stepId]:value=>value!==false},{miniperf_internal:'runtime'}))
     fail('MiniPerf runtime assertion failed');
   return result;
+}
+`+(controls?controlSource(timeoutMs):'');
+}
+
+function controlSource(timeoutMs:number){
+  return String.raw`
+function nonce(){
+  const bytes=new Uint8Array(crypto.randomBytes(16));
+  if(bytes.length!==16)throw Error();
+  return Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+}
+
+function remaining(deadline){
+  const ms=deadline-Date.now();
+  if(ms<=0)throw Error('MiniPerf control timed out');
+  return ms;
+}
+
+function frame(kind,fields,deadline,labels){
+  const payload=JSON.stringify({schemaVersion:3,kind,...fields});
+  if(!fits(payload,131072))throw Error();
+  const reply=http.post('http://127.0.0.1:'+__ENV.MINIPERF_RUNTIME_PORT+'/v3/control',payload,{
+    headers:{'Content-Type':'application/json',Authorization:'Bearer '+__ENV.MINIPERF_RUNTIME_TOKEN},
+    timeout:Math.min(${timeoutMs},remaining(deadline))+'ms',redirects:0,jar:new http.CookieJar(),
+    responseType:'text',tags:{name:'__miniperf_runtime',miniperf_internal:'runtime'}
+  });
+  remaining(deadline);
+  if(reply.status!==200||!fits(reply.body,8192))throw Error();
+  const answer=JSON.parse(reply.body);
+  // Only booleans and literal case labels can be returned. Reject duplicate fields too.
+  if(JSON.stringify(answer)!==reply.body.replace(/\s/g,'') || answer.schemaVersion!==3)throw Error();
+  if(kind!=='observation'){
+    if(answer.kind!=='acknowledgement'||Object.keys(answer).length!==2)throw Error();
+    return;
+  }
+  if(answer.kind!=='decision'||answer.observationId!==fields.observationId||Object.keys(answer).length!==4||
+     (labels?typeof answer.value!=='string'||!labels.includes(answer.value):typeof answer.value!=='boolean'))throw Error();
+  return answer.value;
+}
+
+// The native request callback owns application traffic and returns its response.
+// A new scope for every step list keeps evidence out of sibling branches.
+export function runControls(items,user,iteration,send){
+  const saved=new Map();
+  function sequence(items,loop,deadline){
+    let response;
+    for(const node of items){
+      remaining(deadline);
+      if(node.kind==='request')response=send(node,deadline);
+      else {
+        if(node.kind==='ifValue'){
+          const value=saved.get(node.variable), compare=node.equals!==undefined;
+          if(typeof value!==(compare?'string':'boolean'))throw Error();
+          const matched=compare?value===node.equals:value;
+          sequence(node.children[matched?'then':'else']||[],loop,deadline);
+        } else visit(node,response,loop,deadline);
+        if(node.kind!=='decide')response=undefined;
+      }
+    }
+  }
+
+  function visit(node,response,loop,parent){
+    const {kind,children,destination,labels,maxAttempts=1}=node;
+    const deadline=Math.min(parent,Date.now()+(node.timeoutMs??Infinity));
+    const visitId=nonce();
+    if(destination)saved.delete(destination);
+    frame('visit-start',{visitId,nodeId:node.id,path:node.path,user,iteration,loop},deadline);
+    let observationId=null,bodyCount=0,skippedSlots=[],outcome='operational_failure';
+    const body=()=>{
+      sequence(children.steps||children.do,loop.concat(++bodyCount),deadline);
+    };
+    try {
+      for(let attempt=1;attempt<=maxAttempts;attempt++){
+        if(attempt>1)sleep(Math.min(node.intervalMs,remaining(deadline))/1000);
+        remaining(deadline);
+        if(kind==='until')body();
+        remaining(deadline);
+        if(node.refresh)response=send(node,deadline);
+        const {status,body:text}=response;
+        if(!Number.isInteger(status)||status<100||status>599||!fits(text,32768))throw Error();
+        protect(response,__ENV.MINIPERF_RUNTIME_TOKEN);
+        observationId=nonce();
+        const value=frame('observation',{visitId,observationId,attempt,evidence:{status,body:text}},deadline,labels);
+        frame('acknowledgement',{visitId,observationId},deadline);
+        if(kind==='decide')saved.set(destination,value);
+        else if(kind==='if'||kind==='switch'){
+          const key=kind==='switch'?'cases.'+value:value?'then':'else';
+          skippedSlots=Object.keys(children).filter(slot=>slot!==key);
+          sequence(children[key]||[],loop,deadline);
+        } else if(kind==='while'){
+          if(value){body();continue;}
+          if(!bodyCount)skippedSlots=Object.keys(children);
+        } else if(kind==='until'||kind==='waitFor'){
+          if(!value)continue;
+        } else throw Error();
+        remaining(deadline);
+        outcome='passed';
+        return;
+      }
+      throw Error('MiniPerf control attempts exhausted');
+    } finally {
+      frame('terminal',{visitId,observationId,outcome,bodyCount,skippedSlots},outcome==='passed'?deadline:Infinity);
+    }
+  }
+
+  try {
+    const {MINIPERF_RUNTIME_PORT:port,MINIPERF_RUNTIME_TOKEN:token,MINIPERF_RUNTIME_PROTOCOL:protocol}=__ENV;
+    const options=exec.test.options;
+    if(protocol!=='3'||!/^[1-9][0-9]{0,4}$/.test(port)||Number(port)>65535||!/^[A-Za-z0-9_-]{32,128}$/.test(token)||
+       options.httpDebug||options.hosts||!options.thresholds?.[metric]?.includes('rate==1')||
+       !Number.isSafeInteger(user)||user<1||!Number.isSafeInteger(iteration)||iteration<1)throw Error();
+    frame('handshake',{capability:'aiControlV1'},Infinity);
+    check(true,{'MiniPerf runtime ready':v=>v},{miniperf_internal:'runtime'});
+    sequence(items,[],Infinity);
+  } catch {
+    exec.test.abort('MiniPerf runtime control failed');
+  }
 }
 `;
 }

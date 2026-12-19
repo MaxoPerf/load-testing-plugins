@@ -1,8 +1,8 @@
 /** Emit MiniPerfRuntime.java for the Gatling 3.13 Java DSL. */
 export function gatlingRuntimePlugin(stepIds:readonly string[],timeoutMs:number,
     /** act, type and read steps. Every other step is an assertion. Reads need MiniPerfCorrelation. */
-    actions:Record<string,{action:'act'|'type'|'read';save?:string}>={}):string {
-  if(!Array.isArray(stepIds)||!stepIds.length||new Set(stepIds).size!==stepIds.length||
+    actions:Record<string,{action:'act'|'type'|'read';save?:string}>={},controls=false):string {
+  if(!Array.isArray(stepIds)||(!stepIds.length&&controls!==true)||new Set(stepIds).size!==stepIds.length||
      Array.from(stepIds).some(id=>typeof id!=='string'||!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(id)))
     throw Error('Expected distinct Gatling runtime step IDs');
   if(!Number.isInteger(timeoutMs)||timeoutMs<1||timeoutMs>120000)
@@ -34,7 +34,7 @@ import java.util.concurrent.*;
 import java.util.regex.Pattern;
 
 public final class MiniPerfRuntime {
-  private static final Set<String> STEPS = Set.of(String.join("", ${stepIds.join(',').match(/.{1,16000}/g)!.map(part=>JSON.stringify(part)).join(', ')}).split(","));
+  private static final Set<String> STEPS = Set.of(${stepIds.length?literal(stepIds.join(','))+'.split(",")':''});
   private static final int TIMEOUT = ${timeoutMs};
   private static final String TOKEN = System.getenv("MINIPERF_RUNTIME_TOKEN");
   private static final String PORT = System.getenv("MINIPERF_RUNTIME_PORT");
@@ -110,8 +110,8 @@ public final class MiniPerfRuntime {
 
   private static boolean useV2() {
     String version = System.getenv("MINIPERF_RUNTIME_PROTOCOL");
-    require(version == null || version.equals("1") || version.equals("2"));
-    return "2".equals(version);
+    ${controls?'require("3".equals(version));\n    return true;':`require(version == null || version.equals("1") || version.equals("2"));
+    return "2".equals(version);`}
   }
 
   private static String nextAttempt() {
@@ -302,7 +302,243 @@ public final class MiniPerfRuntime {
         .exec(captured).exec(bridge)
         .exec(crashLoadGeneratorIf(s -> s.getString(KEY), s -> !"".equals(s.getString(KEY))))
         .exec(s -> s.remove(KEY));
-  }
+  }${controls?controlSource:''}
 }
 `;
 }
+
+const controlSource=String.raw`
+
+  private static final String STATE = "__miniperf_control";
+  private static final class Visit {
+    final String id = nextAttempt();
+    long deadline;
+    int attempt, bodies;
+    String observation;
+    JsonNode value;
+  }
+  private static final class State {
+    final Deque<Visit> stack = new ArrayDeque<>();
+    final Map<String,JsonNode> saved = new HashMap<>();
+    Map<String,Object> evidence;
+    long deadline() { return stack.isEmpty() ? Long.MAX_VALUE : stack.getLast().deadline; }
+  }
+  private static State state(Session s) { return s.get(STATE); }
+  private static Visit current(Session s) { return state(s).stack.getLast(); }
+  private static long now() { return System.nanoTime()/1000000; }
+  private static final java.io.File STOP = new java.io.File("miniperf.stop");
+
+  public static ChainBuilder guard() {
+    return exec(s -> !STOP.exists() && now() < state(s).deadline() ? s : s.markAsFailed());
+  }
+
+  public static Duration delay(Session s, long ms) {
+    long end = state(s).deadline();
+    return Duration.ofMillis(end == Long.MAX_VALUE ? ms : Math.max(0, Math.min(ms,end-now())));
+  }
+
+  private static final Pattern PRIVATE = Pattern.compile(
+      "(?i)email|phone|(?:^|[-_ ])(?:auth|pwd|key|csrf|xsrf|jwt)(?:$|[-_ ])");
+  private static final Pattern PRIVATE_TEXT = Pattern.compile(
+      "(?i)\\b(?:Bearer|Basic)\\s+\\S+|https?://[^\\s\"']+|\\beyJ[\\w-]*\\.[\\w-]*\\.[\\w-]*"
+      + "|\\b[\\w.%+-]+@[\\w.-]+\\.[a-z]{2,}\\b|\\b\\w*(?:password|passwd|secret|token|authorization|cookie|api[_-]?key|signature)\\w*\\s*[:=]\\s*[^\\r\\n]*");
+
+  // Never send credential fields, or their values repeated in public fields.
+  private static void scrub(JsonNode node, Set<String> secrets, int depth) {
+    require(depth <= 16);
+    var fields = node.fields();
+    while (fields.hasNext()) {
+      var field = fields.next();
+      String name = field.getKey();
+      if (SENSITIVE.matcher(name).find() || PRIVATE.matcher(name).find()) {
+        require(field.getValue().isValueNode());
+        if (field.getValue().isTextual()) secrets.add(field.getValue().textValue());
+        fields.remove();
+      }
+    }
+    for (JsonNode child : node) scrub(child,secrets,depth+1);
+  }
+
+  private static Map<String,Object> masked(Response response, Session session) throws Exception {
+    var data = evidence(response,session,"iteration");
+    String body = (String) data.get("body");
+    if (body.stripLeading().matches("(?s)[\\[{\"].*")) {
+      var tree = STRICT.readTree(body);
+      var secrets = new HashSet<String>();
+      scrub(tree,secrets,0);
+      body = JSON.writeValueAsString(tree);
+      try (var parser = JSON.getFactory().createParser(body)) {
+        for (JsonToken token; (token = parser.nextToken()) != null;)
+          if (token == JsonToken.FIELD_NAME || token == JsonToken.VALUE_STRING) {
+            inspect(parser.getText(),secrets);
+            require(!PRIVATE_TEXT.matcher(parser.getText()).find());
+          }
+      }
+    } else {
+      require(!body.stripLeading().startsWith("<"));
+      body = PRIVATE_TEXT.matcher(body).replaceAll("[REDACTED]");
+    }
+    require(body.getBytes(StandardCharsets.UTF_8).length <= 32768);
+    return Map.of("status",data.get("status"),"body",body);
+  }
+
+  public static HttpRequestActionBuilder capture(HttpRequestActionBuilder request) {
+    return request.checkIf((response,s) -> {
+      var row = state(s);
+      try { row.evidence = masked(response,s); }
+      catch (Exception unsafe) { row.evidence = null; }
+      return true;
+    }).then(bodyBytes().exists());
+  }
+
+  private static CompletableFuture<JsonNode> control(Map<String,Object> frame, long deadline) {
+    require(!STOP.exists());
+    return post(frame,deadline == Long.MAX_VALUE ? TIMEOUT : Math.min(TIMEOUT,deadline-now()));
+  }
+
+  private static CompletableFuture<JsonNode> post(Map<String,Object> frame, long timeout) {
+    try {
+      byte[] bytes = JSON.writeValueAsBytes(frame);
+      require(bytes.length <= 131072);
+      var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+PORT+"/v3/control"))
+          .header("Content-Type","application/json").header("Authorization","Bearer "+TOKEN)
+          .timeout(Duration.ofMillis(timeout)).POST(HttpRequest.BodyPublishers.ofByteArray(bytes)).build();
+      var pending = CLIENT.sendAsync(request,info -> new Reply(16384));
+      return pending.thenApply(reply -> {
+        try {
+          require(reply.statusCode() == 200);
+          var json = STRICT.readTree(StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(reply.body())).toString());
+          require(json.isObject() && json.path("schemaVersion").isInt() && json.path("schemaVersion").intValue() == 3);
+          if ("observation".equals(frame.get("kind"))) {
+            require(json.size() == 4 && "decision".equals(json.path("kind").textValue())
+                && frame.get("observationId").equals(json.path("observationId").textValue()) && json.has("value"));
+          } else require(json.size() == 2 && "acknowledgement".equals(json.path("kind").textValue()));
+          return json;
+        } catch (java.io.IOException invalid) { throw new IllegalArgumentException(ERROR); }
+      }).orTimeout(timeout,TimeUnit.MILLISECONDS).whenComplete((result,error) -> {
+        if (error != null) pending.cancel(true);
+      });
+    } catch (Exception invalid) { return CompletableFuture.failedFuture(invalid); }
+  }
+
+  private static ChainBuilder exchange(java.util.function.Function<Session,CompletableFuture<?>> send) {
+    ActionBuilder bridge = () -> (context,next) -> new Action() {
+      public String name() { return "MiniPerf control"; }
+      public Logger logger() { return next.logger(); }
+      public void com$typesafe$scalalogging$StrictLogging$_setter_$logger_$eq(Logger unused) {}
+      public void execute(io.gatling.core.session.Session raw) {
+        Session s = new Session(raw);
+        CompletableFuture.completedFuture(s).thenCompose(user -> send.apply(user)).whenComplete((reply,error) -> {
+          if (error == null) next.$bang(s.set(KEY,false).asScala());
+          else abort(s).whenComplete((ignored,failed) -> next.$bang(s.set(KEY,true).asScala()));
+        });
+      }
+    };
+    return exec(bridge).exec(crashLoadGeneratorIf(ERROR,s -> s.getBoolean(KEY))).exec(s -> s.remove(KEY));
+  }
+
+  public static ChainBuilder handshake() {
+    require(System.getProperty("jdk.httpclient.HttpClient.log","").isEmpty()
+        && !Boolean.getBoolean("jdk.internal.httpclient.debug")
+        && TOKEN != null && TOKEN.matches("[A-Za-z0-9_-]{32,128}")
+        && PORT != null && PORT.matches("[1-9][0-9]{0,4}") && Integer.parseInt(PORT) <= 65535);
+    return exchange(s -> control(Map.of("schemaVersion",3,"kind","handshake","capability","aiControlV1"),Long.MAX_VALUE));
+  }
+
+  public static Session reset(Session s) { return s.set(STATE,new State()); }
+
+  public static ChainBuilder begin(String node, String path, long timeout, String destination) {
+    return exchange(s -> {
+      Visit v = new Visit();
+      var row = state(s);
+      var loop = new ArrayList<Integer>();
+      for (Visit parent : row.stack) if (parent.bodies > 0) loop.add(parent.bodies);
+      row.saved.remove(destination);
+      v.deadline = timeout == 0 ? row.deadline() : Math.min(row.deadline(),now()+timeout);
+      return control(Map.of("schemaVersion",3,"kind","visit-start","visitId",v.id,"nodeId",node,
+          "path",path,"user",s.getLong("__miniperf_control_user"),"iteration",s.getInt("iteration")+1,
+          "loop",loop),v.deadline).thenAccept(ack -> row.stack.addLast(v));
+    });
+  }
+
+  public static ChainBuilder observe(String choices) {
+    var labels = choices.isEmpty() ? Set.of() : Set.of(choices.split(","));
+    return exchange(s -> {
+      var row = state(s);
+      Visit v = current(s);
+      require(row.evidence != null);
+      v.observation = nextAttempt();
+      return control(Map.of("schemaVersion",3,"kind","observation","visitId",v.id,"observationId",v.observation,
+          "attempt",++v.attempt,"evidence",row.evidence),v.deadline).thenCompose(reply -> {
+        var value = reply.get("value");
+        require(labels.isEmpty() ? value.isBoolean() : value.isTextual() && labels.contains(value.textValue()));
+        return control(Map.of("schemaVersion",3,"kind","acknowledgement","visitId",v.id,
+            "observationId",v.observation),v.deadline).thenAccept(ack -> {
+              require(now() < v.deadline && !STOP.exists());
+              v.value = value;
+            });
+      });
+    });
+  }
+
+  public static boolean selected(Session s) { return current(s).value.booleanValue(); }
+  public static String label(Session s) { return current(s).value.textValue(); }
+  public static boolean saved(Session s, String name, String expected) {
+    JsonNode value = state(s).saved.get(name);
+    require(value != null && (expected == null ? value.isBoolean() : value.isTextual()));
+    return expected == null ? value.booleanValue() : expected.equals(value.textValue());
+  }
+
+  public static ChainBuilder refresh(HttpRequestActionBuilder request, String[] headers) {
+    for (int i = 0; i < headers.length; i += 2) {
+      String value = headers[i+1];
+      request = request.header(headers[i], s -> value);
+    }
+    return guard().exec(capture(request)).exec(observe(""));
+  }
+
+  public static Session body(Session s) { current(s).bodies++; return s; }
+  public static boolean more(Session s, int maximum, boolean onTrue) {
+    Visit v = current(s);
+    return v.attempt < maximum && (v.value == null || selected(s) == onTrue);
+  }
+  public static Duration interval(Session s, long ms) { return delay(s,current(s).attempt == 0 ? 0 : ms); }
+
+  public static ChainBuilder end(String kind, String destination, String slots) {
+    return exchange(s -> {
+      Visit v = current(s);
+      require(v.value != null && now() < v.deadline && !STOP.exists());
+      var skipped = new ArrayList<String>();
+      if (!slots.isEmpty() && v.bodies == 0) skipped.addAll(List.of(slots.split(",")));
+      if (kind.equals("if")) skipped.remove(selected(s) ? "then" : "else");
+      if (kind.equals("switch")) skipped.remove("cases." + label(s));
+      if (kind.equals("while")) require(!selected(s));
+      if (kind.equals("until") || kind.equals("waitFor")) require(selected(s));
+      state(s).stack.removeLast();
+      return control(terminal(v,"passed",skipped),v.deadline).thenAccept(ack -> {
+        if (!destination.isEmpty()) state(s).saved.put(destination,v.value);
+      });
+    });
+  }
+
+  private static Map<String,Object> terminal(Visit v, String outcome, List<String> skipped) {
+    Map<String,Object> frame = new HashMap<>(Map.of("schemaVersion",3,"kind","terminal","visitId",v.id,
+        "outcome",outcome,"bodyCount",v.bodies,"skippedSlots",skipped));
+    frame.put("observationId",v.observation);
+    return frame;
+  }
+
+  // An interrupted body has no successful terminal. Close open visits inside out.
+  private static CompletableFuture<?> abort(Session s) {
+    State row = s.contains(STATE) ? state(s) : null;
+    if (row == null || row.stack.isEmpty()) return CompletableFuture.completedFuture(null);
+    var frame = terminal(row.stack.removeLast(),STOP.exists() ? "cancelled" : "operational_failure",List.of());
+    return post(frame,TIMEOUT).thenCompose(ack -> abort(s));
+  }
+
+  public static ChainBuilder finish() {
+    return exchange(s -> {
+      require(state(s).stack.isEmpty() && !s.isFailed());
+      return CompletableFuture.completedFuture(null);
+    });
+  }`;

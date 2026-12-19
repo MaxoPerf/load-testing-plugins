@@ -71,3 +71,26 @@ JS
 Replace the sample Java plugin with the generated file. To check the same response twice, pass `java.util.List.of("delivery", "price")` as the first argument of `evaluate`. Authorize both IDs on the host and budget four calls for the two iterations. Checks run in list order and stop at the first failure. Each ID must be unique within the user iteration. The generator accepts timeouts of 1–120,000 ms per decision.
 
 Use UTF-8 text or JSON responses no larger than 32 KiB. The plugin sends the scenario, Gatling user ID, iteration, step ID, status and body. It checks for echoed credentials and omits request and response headers. These checks cannot identify every sensitive value. Use public fixture data and keep Java HTTP client debug logging disabled.
+
+## Select a reviewed path
+
+For a control plan, generate the runtime with `gatlingRuntimePlugin([], 10000, {}, true)`. The first argument lists any legacy assertion IDs that share the plan. Set `MINIPERF_RUNTIME_PROTOCOL` to `3` and supply the port and token from a host supporting `aiControlV1`. The [bridge specification](../../specs/ai-runtime.md) describes the frames. A version 1 or 2 host cannot run this simulation.
+
+For example, authorize the path `steps[1]` with the question “Has this order shipped?” and review both destinations. This example uses one user and one iteration. Add the following chain inside a simulation with the same base URL and HTTP protocol settings as the delivery example.
+
+```java
+var order = MiniPerfRuntime.capture(http("order").get("/orders/42").check(status().is(202)));
+var flow = exec(order)
+    .exec(MiniPerfRuntime.begin("shipping", "steps[1]", 0L, ""))
+    .exec(MiniPerfRuntime.observe(""))
+    .doIfOrElse(MiniPerfRuntime::selected)
+      .then(http("receipt").get("/orders/42/receipt"))
+      .orElse(http("review").get("/orders/42/review"))
+    .exec(MiniPerfRuntime.end("if", "", "then,else"));
+var orders = scenario("Orders").exec(MiniPerfRuntime.handshake())
+    .exec(s -> s.set("__miniperf_control_user", 1L))
+    .repeat(1, "iteration").on(exec(MiniPerfRuntime::reset)
+        .exitBlockOnFail().on(flow).exec(MiniPerfRuntime.finish()));
+```
+
+A successful false decision sends only the order and review requests. The host acknowledges the observation before Gatling issues the review request. The terminal records the skipped `then` arm. Each session needs a unique positive user number. The plugin converts the zero-based iteration counter to a one-based control coordinate. For multiple users, assign each its own number before the repeat. A malformed decision, a missing acknowledgement or a failed terminal stops the simulation. Keep the port and token in the process environment and use only approved public response data.

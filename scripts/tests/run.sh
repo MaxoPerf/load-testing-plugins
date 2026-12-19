@@ -19,6 +19,17 @@ chmod +x "$r/scripts/test.sh" "$r/locust/demo/build.sh"
 grep -q ' demo-1.2.3.tar.gz$' "$tmp/ok/SHA256SUMS" || die "artifact missing from SHA256SUMS"
 "$r/scripts/release.sh" locust-demo-v1.2.3-rc.1 "$tmp/rc" >"$tmp/log" 2>&1 || die "pre-release rejected"
 [ -f "$tmp/rc/demo-1.2.3-rc.1.tar.gz" ] || die "pre-release version not passed to build.sh"
+# The tool name can contain a hyphen. Each browser runtime has its own directory.
+for driver in k6-browser playwright selenium; do
+  mkdir -p "$r/$driver/ai-runtime"
+  cp "$r/locust/demo/build.sh" "$r/$driver/ai-runtime/build.sh"
+  "$r/scripts/release.sh" "$driver-ai-runtime-v1.2.3" "$tmp/$driver" >"$tmp/log" 2>&1 ||
+    die "$driver release was routed to the wrong plugin"
+  grep -q ' demo-1.2.3.tar.gz$' "$tmp/$driver/SHA256SUMS" || die "$driver archive missing"
+done
+if "$r/scripts/release.sh" k6-browser-ai-runtime-v1.2 "$tmp/invalid" >"$tmp/log" 2>&1; then
+  die "incomplete browser release version accepted"
+fi
 if FIXED=0.1.0 "$r/scripts/release.sh" locust-demo-v1.2.3 "$tmp/bad" >"$tmp/log" 2>&1; then
   die "stale artifact version accepted"
 fi

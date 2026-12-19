@@ -2,8 +2,8 @@
  * The launcher supplies bridge credentials only in the worker environment. */
 export function jmeterRuntimePlugin(stepIds:readonly string[],timeoutMs:number,
     /** act, type and read steps. Every other step is an assertion. */
-    actions:Record<string,{action:'act'|'type'|'read';save?:string}>={}):string {
-  if(!Array.isArray(stepIds)||!stepIds.length||new Set(stepIds).size!==stepIds.length||
+    actions:Record<string,{action:'act'|'type'|'read';save?:string}>={}, controls=false):string {
+  if(!Array.isArray(stepIds)||(!stepIds.length&&!controls)||new Set(stepIds).size!==stepIds.length||
      Array.from(stepIds).some(id=>typeof id!=='string'||!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(id)))
     throw Error('Expected distinct JMeter runtime step IDs');
   if(!Number.isInteger(timeoutMs)||timeoutMs<1||timeoutMs>120000)
@@ -120,7 +120,7 @@ void protect(sample, String token, String body) {
     }
 }
 
-// Do not spend a grant on a sample whose status or earlier live check failed.
+${controls ? controlScript(timeoutMs) : ''}// Do not spend a grant on a sample whose status or earlier live check failed.
 if (SampleResult.isStopThread()) return
 if (SampleResult.getAssertionResults().any { it.isFailure() || it.isError() }) {
     if (!SampleResult.isStopThread()) SampleResult.setStartNextThreadLoop(true)
@@ -131,7 +131,7 @@ String failure = 'Invalid MiniPerf runtime configuration'
 boolean negative = false
 try {
     String protocol = System.getenv('MINIPERF_RUNTIME_PROTOCOL')
-    if (protocol != null && protocol != '1' && protocol != '2') return
+    ${controls ? "if (protocol == '3') protocol = '2'\n    " : ''}if (protocol != null && protocol != '1' && protocol != '2') return
     String port = System.getenv('MINIPERF_RUNTIME_PORT')
     String token = System.getenv('MINIPERF_RUNTIME_TOKEN')
     String scenario = ctx.threadGroup.name
@@ -228,5 +228,175 @@ try {
         else SampleResult.setStopThread(true)
     }
 }
+`;
+}
+
+// JSR223 samplers use the same Groovy file as any legacy assertions in the plan.
+// Ignored samplers leave prev pointing at the last measured HTTP response.
+function controlScript(timeoutMs:number) {
+  return String.raw`if (!binding.hasVariable('AssertionResult') || Parameters == '{"op":"verify"}') {
+    // The final assertion can close an active visit on a failed application sample.
+    if (!binding.hasVariable('AssertionResult')) SampleResult.setIgnore()
+    boolean setup = true
+    def state = vars.getObject('mp_state')
+    if (state?.iteration != vars.iteration) {
+        state = [iteration:vars.iteration, saved:[:], visits:[]]
+        vars.putObject('mp_state', state)
+    }
+    List visits = state.visits
+    def now = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) }
+    def remaining = {
+        long left = visits ? visits.last().deadline - now() : Long.MAX_VALUE
+        if (left <= 0 || Thread.currentThread().isInterrupted()) throw new TimeoutException()
+        return left
+    }
+    def send
+    try {
+        def command = json.readValue(Parameters, Map)
+        setup = command.op == 'handshake'
+        String port = System.getenv('MINIPERF_RUNTIME_PORT')
+        String token = System.getenv('MINIPERF_RUNTIME_TOKEN')
+        if (System.getenv('MINIPERF_RUNTIME_PROTOCOL') != '3' ||
+                !(port ==~ /[1-9][0-9]{0,4}/) || port.toInteger() > 65535 ||
+                !(token ==~ /[A-Za-z0-9_-]{32,128}/)) throw new IOException()
+        send = { Map frame ->
+            boolean failing = frame.outcome == 'operational_failure'
+            long timeout = failing ? 1000L : Math.min(${timeoutMs}L, remaining())
+            byte[] data = json.writeValueAsBytes([schemaVersion:3] + frame)
+            if (data.length > 131072) throw new IOException()
+            def request = HttpRequest.newBuilder(URI.create('http://127.0.0.1:' + port + '/v3/control'))
+                .header('Content-Type', 'application/json').header('Authorization', 'Bearer ' + token)
+                .timeout(Duration.ofMillis(timeout)).POST(HttpRequest.BodyPublishers.ofByteArray(data)).build()
+            def pending = bridge.sendAsync(request, { info -> new RuntimeVerdict(256) } as HttpResponse.BodyHandler)
+            def reply
+            try {
+                reply = pending.get(timeout, TimeUnit.MILLISECONDS)
+            } finally {
+                pending.cancel(true)
+            }
+            if (!failing) remaining()
+            if (reply.statusCode() != 200) throw new IOException()
+            def text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(reply.body())).toString()
+            def result = strict.readTree(text)
+            if (!result?.isObject() || !result.get('schemaVersion')?.isInt() ||
+                    result.get('schemaVersion').intValue() != 3) throw new IOException()
+            if (frame.kind == 'observation') {
+                if (result.size() != 4 || result.get('kind')?.textValue() != 'decision' ||
+                        result.get('observationId')?.textValue() != frame.observationId) throw new IOException()
+                def value = result.get('value')
+                def labels = visits.last().node.labels
+                if (labels != null) {
+                    if (!value?.isTextual() || !labels.contains(value.textValue())) throw new IOException()
+                    return value.textValue()
+                }
+                if (!value?.isBoolean()) throw new IOException()
+                return value.booleanValue()
+            }
+            if (result.size() != 2 || result.get('kind')?.textValue() != 'acknowledgement') throw new IOException()
+        }
+        if (setup) {
+            send(kind:'handshake', capability:'aiControlV1')
+            return
+        }
+        String key = 'mp_control_' + command.index
+        remaining()
+        if (command.op == 'verify') {
+            if (!SampleResult.isSuccessful() || SampleResult.getAssertionResults().any { it.isFailure() || it.isError() })
+                throw new IOException()
+            return
+        }
+        if (command.op == 'pause') {
+            Thread.sleep(Math.min(command.ms as long, remaining()))
+            remaining()
+            return
+        }
+        if (command.op == 'ifValue') {
+            def value = state.saved[command.variable]
+            if (command.containsKey('equals')) {
+                if (!(value instanceof String) || !(command.equals instanceof String)) throw new IOException()
+                value = value == command.equals
+            }
+            if (!(value instanceof Boolean)) throw new IOException()
+            vars.put(key, value ? 'then' : 'else')
+            return
+        }
+        if (command.op == 'guard') {
+            vars.put('mp_timeout', Math.min(30000L, remaining()).toString())
+            return
+        }
+        if (command.op == 'start') {
+            if (command.destination) state.saved.remove(command.destination)
+            def loop = visits.findAll { it.node.kind in ['while', 'until'] }.collect { it.bodyCount }
+            long deadline = visits ? visits.last().deadline : Long.MAX_VALUE
+            if (command.timeoutMs) deadline = Math.min(deadline, (now() + command.timeoutMs) as long)
+            def visit = [node:command, deadline:deadline, attempt:0, bodyCount:0, skippedSlots:[],
+                ids:[visitId:UUID.randomUUID().toString(), observationId:null]]
+            visits.add(visit)
+            send(kind:'visit-start', visitId:visit.ids.visitId, nodeId:command.id, path:command.path,
+                user:command.offset + ctx.threadNum * command.stride + 1, iteration:vars.iteration, loop:loop)
+            if (command.maxAttempts) {
+                vars.put(key, 'again')
+                return
+            }
+            visit.attempt = 1
+        }
+        def visit = visits.last()
+        def node = visit.node
+        if (node.index != command.index) throw new IOException()
+        if (command.op == 'attempt') {
+            if (visit.attempt >= node.maxAttempts) throw new IOException()
+            if (visit.attempt > 0) Thread.sleep(Math.min(node.intervalMs as long, remaining()))
+            remaining()
+            visit.attempt++
+            if (node.kind == 'until') visit.bodyCount++
+        } else if (command.op == 'start' || command.op == 'check') {
+            if (!prev?.isSuccessful() || !(prev.responseCode ==~ /[1-5][0-9]{2}/) ||
+                    prev.responseData == null || prev.responseData.length > 32768) throw new IOException()
+            String body = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(prev.responseData)).toString()
+            protect(prev, token, body)
+            visit.ids.observationId = UUID.randomUUID().toString()
+            def answer = send(visit.ids + [kind:'observation', attempt:visit.attempt,
+                evidence:[status:prev.responseCode.toInteger(), body:body]])
+            send(visit.ids + [kind:'acknowledgement'])
+            if (node.kind == 'decide') {
+                state.saved[node.destination] = answer
+            } else if (node.kind in ['if','switch']) {
+                String slot = node.kind == 'switch' ? 'cases.' + answer : answer ? 'then' : 'else'
+                vars.put(key, slot)
+                visit.skippedSlots = node.slots - slot
+            } else {
+                if (node.kind == 'while') {
+                    if (answer) visit.bodyCount++
+                    else if (!visit.bodyCount) visit.skippedSlots = node.slots
+                }
+                boolean again = node.kind == 'while' ? answer : !answer
+                vars.put(key, again ? 'again' : 'done')
+            }
+        } else if (command.op == 'terminal') {
+            if (node.maxAttempts && vars.get(key) != 'done') throw new IOException()
+            visit.closing = true
+            send(visit.ids + [kind:'terminal', outcome:'passed', bodyCount:visit.bodyCount, skippedSlots:visit.skippedSlots])
+            visits.remove(visits.size() - 1)
+        } else throw new IOException()
+    } catch (Exception error) {
+        if (error instanceof InterruptedException) Thread.currentThread().interrupt()
+        // Never repeat a terminal whose acknowledgement was lost.
+        if (send && visits && !visits.last().closing) {
+            def failed = visits.last()
+            try {
+                send(failed.ids + [kind:'terminal', outcome:'operational_failure',
+                    bodyCount:failed.bodyCount, skippedSlots:failed.skippedSlots])
+            } catch (Exception refused) {
+                log.error('MiniPerf control receipt was not confirmed')
+            }
+        }
+        log.error('MiniPerf control failed. Check the bridge, evidence and grant.')
+        SampleResult.setSuccessful(false)
+        if (setup) SampleResult.setStopTestNow(true)
+        else SampleResult.setStopThread(true)
+    }
+    return
+}
+
 `;
 }

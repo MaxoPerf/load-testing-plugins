@@ -31,6 +31,9 @@ case "$1" in
 esac
 docker run "${args[@]}" node:22.22.0-bookworm-slim bash -euc '
   node --disable-warning=ExperimentalWarning /plugins/scripts/runtime-plugin.mjs "$@"
+  if [[ "$1" == test && -f control.test.mjs ]]; then
+    node --disable-warning=ExperimentalWarning --test control.test.mjs
+  fi
   if [[ "$1" == build ]]; then
     cp README.md plugin.ts /plugins/LICENSE /plugins/NOTICE /plugins/specs/$5.md /work/
     tar -C /work -czf "/out/$2-$5-$4.tar.gz" .

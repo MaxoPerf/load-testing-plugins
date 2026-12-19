@@ -1,6 +1,6 @@
 /** A standalone Locust module. Import it before the worker's init event. */
-export function locustRuntimePlugin(stepIds:readonly string[],timeoutMs:number):string {
-  if(!Array.isArray(stepIds)||!stepIds.length||new Set(stepIds).size!==stepIds.length||
+export function locustRuntimePlugin(stepIds:readonly string[],timeoutMs:number,controls=false):string {
+  if(typeof controls!=='boolean'||!Array.isArray(stepIds)||(!stepIds.length&&!controls)||new Set(stepIds).size!==stepIds.length||
      Array.from(stepIds).some(id=>typeof id!=='string'||!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(id)))
     throw Error('Expected distinct Locust runtime step IDs');
   if(!Number.isInteger(timeoutMs)||timeoutMs<1||timeoutMs>120000)
@@ -77,7 +77,7 @@ def _protect(response, body, token):
         raise ValueError()
 
     inspect(body)
-    if (content_type or '').endswith('json') or body.lstrip().startswith(('[', '{', '"')):
+    ${controls?"if response.request.method == 'HEAD' and not body:\n        return\n    ":''}if (content_type or '').endswith('json') or body.lstrip().startswith(('[', '{', '"')):
         inspect(json.loads(body, parse_constant=invalid_constant))
 
 
@@ -85,7 +85,7 @@ def _verdict(step_id, response, vu, iteration, scenario, action):
     port = os.environ.get('MINIPERF_RUNTIME_PORT', '')
     token = os.environ.get('MINIPERF_RUNTIME_TOKEN', '')
     protocol = os.environ.get('MINIPERF_RUNTIME_PROTOCOL', '1')
-    if protocol not in ('1', '2'):
+    ${controls?"if protocol == '3':\n        protocol = '2'\n    ":''}if protocol not in ('1', '2'):
         raise ValueError()
     if (step_id not in _STEPS or not re.fullmatch(r'[1-9][0-9]{0,4}', port) or int(port) > 65535
             or not re.fullmatch(r'[A-Za-z0-9_-]{32,128}', token)
@@ -169,5 +169,141 @@ def evaluate(step_id, response, vu, iteration, scenario, action=None):
         response.failure('MiniPerf runtime assertion failed')
         raise RescheduleTask()
     return result
-`;
+`+(controls?controlSource:'');
 }
+
+const controlSource=String.raw`
+
+def _unique(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError()
+    return fields
+
+
+def _frame(kind, labels=None, **fields):
+    payload = json.dumps(dict(schemaVersion=3, kind=kind, **fields),
+                         ensure_ascii=False, separators=(',', ':')).encode()
+    if len(payload) > 131072:
+        raise ValueError()
+    port = int(os.environ['MINIPERF_RUNTIME_PORT'])
+    headers = {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + os.environ['MINIPERF_RUNTIME_TOKEN']}
+    with gevent.Timeout(_TIMEOUT, TimeoutError()), closing(HTTPConnection('127.0.0.1', port, timeout=_TIMEOUT)) as conn:
+        conn.request('POST', '/v3/control', payload, headers)
+        with conn.getresponse() as reply:
+            data = reply.read(8193)
+            if reply.status != 200 or len(data) > 8192 or reply.length not in (0, None):
+                raise ValueError()
+    answer = json.loads(data.decode('utf-8'), object_pairs_hook=_unique)
+    if type(answer.get('schemaVersion')) is not int or answer['schemaVersion'] != 3:
+        raise ValueError()
+    if kind != 'observation':
+        if answer != {'schemaVersion': 3, 'kind': 'acknowledgement'}:
+            raise ValueError()
+        return
+    value = answer['value']
+    if (len(answer) != 4 or answer['kind'] != 'decision' or answer['observationId'] != fields['observationId']
+            or (value not in labels if labels else type(value) is not bool)):
+        raise ValueError()
+    return value
+
+
+def run_controls(items, user, iteration, send):
+    """Run one user iteration. The native send callback returns a consumed application response."""
+    saved = {}
+
+    def sequence(items, loop):
+        response = None
+        for node in items:
+            kind = node['kind']
+            if kind == 'request':
+                response = send(node)
+                if response is None:
+                    raise ValueError()
+            else:
+                if kind == 'ifValue':
+                    value = saved[node['variable']]
+                    if type(value) is not (str if 'equals' in node else bool):
+                        raise ValueError()
+                    matched = value == node['equals'] if 'equals' in node else value
+                    sequence(node['children'].get('then' if matched else 'else', []), loop)
+                else:
+                    visit(node, response, loop)
+                if kind != 'decide':
+                    response = None
+
+    def visit(node, response, loop):
+        kind, children = node['kind'], node['children']
+        visit_id = secrets.token_hex(16)
+        observation_id, body_count, skipped = None, 0, []
+        outcome = 'operational_failure'
+        saved.pop(node.get('destination'), None)
+
+        def body():
+            nonlocal body_count
+            body_count += 1
+            sequence(children.get('steps', children.get('do')), loop + [body_count])
+
+        # The outer timer also bounds any nested timer, native request or interval.
+        limit = node['timeoutMs'] / 1000 if 'timeoutMs' in node else None
+        with gevent.Timeout(limit, TimeoutError()):
+            _frame('visit-start', visitId=visit_id, nodeId=node['id'], path=node['path'],
+                   user=user, iteration=iteration, loop=loop)
+            try:
+                for attempt in range(1, node.get('maxAttempts', 1) + 1):
+                    if attempt > 1:
+                        gevent.sleep(node['intervalMs'] / 1000)
+                    if kind == 'until':
+                        body()
+                    if 'refresh' in node:
+                        response = send(node)
+                    cached = '_cached_content' if isinstance(response, FastResponse) else '_content'
+                    raw = getattr(response, cached, None)
+                    if not 100 <= response.status_code <= 599 or not isinstance(raw, bytes) or len(raw) > 32768:
+                        raise ValueError()
+                    text = raw.decode('utf-8')
+                    _protect(response, text, os.environ['MINIPERF_RUNTIME_TOKEN'])
+                    observation_id = secrets.token_hex(16)
+                    value = _frame('observation', labels=node.get('labels'), visitId=visit_id,
+                                   observationId=observation_id, attempt=attempt,
+                                   evidence={'status': response.status_code, 'body': text})
+                    _frame('acknowledgement', visitId=visit_id, observationId=observation_id)
+                    if kind == 'decide':
+                        saved[node['destination']] = value
+                    elif kind in ('if', 'switch'):
+                        key = 'cases.' + value if kind == 'switch' else ('then' if value else 'else')
+                        skipped = [slot for slot in children if slot != key]
+                        sequence(children.get(key, []), loop)
+                    elif kind == 'while':
+                        if value:
+                            body()
+                            continue
+                        if not body_count:
+                            skipped = list(children)
+                    elif kind in ('waitFor', 'until'):
+                        if not value:
+                            continue
+                    else:
+                        raise ValueError()
+                    outcome = 'passed'
+                    return
+                raise ValueError('MiniPerf control attempts exhausted')
+            finally:
+                _frame('terminal', visitId=visit_id, observationId=observation_id, outcome=outcome,
+                       bodyCount=body_count, skippedSlots=skipped)
+
+    try:
+        port = os.environ.get('MINIPERF_RUNTIME_PORT', '')
+        if (os.environ.get('MINIPERF_RUNTIME_PROTOCOL') != '3'
+                or not re.fullmatch(r'[1-9][0-9]{0,4}', port) or int(port) > 65535
+                or not re.fullmatch(r'[A-Za-z0-9_-]{32,128}', os.environ.get('MINIPERF_RUNTIME_TOKEN', ''))
+                or any(type(n) is not int or not 1 <= n <= 9007199254740991 for n in (user, iteration))):
+            raise ValueError()
+        _frame('handshake', capability='aiControlV1')
+        sequence(items, [])
+    except Exception:
+        if _environment is not None:
+            _environment.process_exit_code = 1
+            gevent.spawn(_environment.runner.quit)
+        raise StopTest('MiniPerf runtime control failed') from None
+`;

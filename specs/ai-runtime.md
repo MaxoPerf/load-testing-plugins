@@ -1,6 +1,6 @@
-# Runtime assertion bridge
+# Runtime assertions and flow control
 
-Each plugin turns an HTTP observation into a yes/no assertion. It can use
+A plugin can check an assertion or ask a question that selects an authored branch. It can use
 MiniPerf or any compatible local host. The plugin never chooses a model.
 A site can run its own provider and keep evidence on its own network.
 
@@ -25,12 +25,13 @@ test script and plugins as trusted code with access to this grant.
 
 Pass the host’s bridge environment to the worker unchanged. For a custom
 host, select one protocol for the lifetime of the grant. The host must
-accept only that protocol’s endpoint.
+accept only the endpoints listed for that protocol.
 
 | `MINIPERF_RUNTIME_PROTOCOL` | Request | Attempt header |
 | --- | --- | --- |
 | Unset or exactly `1` | `POST /evaluate` | None. Existing hosts and workers keep their original contract. |
 | Exactly `2` | `POST /v2/evaluate` | Required on the request and echoed once on a successful HTTP response. |
+| Exactly `3` | `POST /v3/control` for decisions and `POST /v2/evaluate` for reviewed assertions | Version 2 attempt rules apply to assertions. Decision frames carry visit and observation IDs. |
 
 An empty string or any other value is invalid. Fail the check without
 dispatching an evaluation. Never probe another endpoint, retry with a
@@ -38,7 +39,7 @@ different protocol or downgrade after an error.
 
 ### Request and verdict
 
-Both versions require `Authorization: Bearer <token>` and
+Assertion requests require `Authorization: Bearer <token>` and
 `Content-Type: application/json`. The JSON payload is identical.
 
 ```json
@@ -80,3 +81,99 @@ The attempt identifies one exchange. It grants no permissions and belongs
 only in the bridge headers. Never include it in application requests,
 provider prompts, verdict bodies, logs, metrics or diagnostics. Discard
 the host’s set of used attempts when the grant ends.
+
+
+## Run a version 3 decision
+
+Generate a control-aware plugin and a script for the same reviewed plan.
+Pass the host's runtime environment to the generated worker. All frames
+use JSON and the same bearer token as the assertion endpoint. Never send
+application cookies or headers to the host. Keep host traffic out of
+application sample totals. Stop on any transport error, unexpected field,
+unrecognized reply, or missed deadline. Never guess a branch.
+
+1. Before the first application request, negotiate the capability.
+
+   ```json
+   {"schemaVersion":3,"kind":"handshake","capability":"aiControlV1"}
+   ```
+
+2. Open each visit with a fresh ID. Use the reviewed node ID and source
+   path. Users, iterations, attempts and enclosing loop indexes start at
+   one. The loop array is empty outside loops.
+
+   ```json
+   {"schemaVersion":3,"kind":"visit-start","visitId":"v1","nodeId":"gate","path":"steps[1]","user":1,"iteration":1,"loop":[]}
+   ```
+
+3. Send the eligible HTTP response for the current list. Use a new
+   observation ID for every check. A bounded check sends its own
+   reviewed bodyless GET or HEAD and measures it as application traffic.
+
+   ```json
+   {"schemaVersion":3,"kind":"observation","visitId":"v1","observationId":"o1","attempt":1,"evidence":{"status":202,"body":"Awaiting review"}}
+   ```
+
+   The host masks the evidence and evaluates the question. It must
+   return a boolean or an exact label declared by the author.
+
+   ```json
+   {"schemaVersion":3,"kind":"decision","observationId":"o1","value":false}
+   ```
+
+4. Verify the observation ID and type, then confirm the decision.
+   Wait for the host's acknowledgement before saving a value, selecting
+   a branch or starting the next effect.
+
+   ```json
+   {"schemaVersion":3,"kind":"acknowledgement","visitId":"v1","observationId":"o1"}
+   ```
+
+5. Close the visit after the selected body finishes. Report the last
+   observation ID, the number of loop bodies entered, and the unselected
+   child slots in authored order. Report an operational failure or
+   cancellation when execution stops early. Never treat a missing
+   terminal receipt as an intentional skip.
+
+   ```json
+   {"schemaVersion":3,"kind":"terminal","visitId":"v1","observationId":"o1","outcome":"passed","bodyCount":0,"skippedSlots":["then"]}
+   ```
+
+Each accepted frame except an observation returns HTTP 200 with exactly
+`{"schemaVersion":3,"kind":"acknowledgement"}`. The host checks the
+sequence against the approved plan for each user. Sampling, reusing a
+previous verdict and falling back to another protocol are unavailable
+for decisions.
+
+
+### Browser evidence for version 3
+
+Browser decisions use the same visit, acknowledgement and terminal frames. The
+reviewed node fixes the origin and question before launch. The worker must stop
+on an unexpected window or origin, invalid response, missing receipt or changed
+page. A skipped branch sends no inference and performs no action. The k6 browser
+worker tags host calls `miniperf_internal=runtime`; raw k6 metrics contain those
+calls, so the reader must exclude them and account for browser requests separately.
+
+For verified host capture, the observation asks the trusted local host to take
+evidence from the bound native browser session:
+
+```json
+{"schemaVersion":3,"kind":"observation","visitId":"v1","observationId":"o1","attempt":1,"evidence":{"kind":"capture"}}
+```
+
+The host independently captures and masks the approved page, checks the
+browser and observation identity, and confirms freshness before and after the
+broker confirms the decision. It does not expose raw screenshots, sensitive
+values, page URLs or local masking geometry in provider responses or logs. The
+worker performs its local stability check after the acknowledgement and before
+an authored effect. Refusal, changed evidence, cancellation and uncertain
+charges are failures, never false decisions.
+
+The current k6 browser source refuses a nonempty sensitive-value list before
+navigation. Its page-based capture mode is for local qualification only: page
+JavaScript can falsify metadata and masking geometry. Production requires the
+independent host capture path and the launcher must prohibit `k6 archive` when
+the private descriptor is present. The browser adapters, production handshake,
+masking integrity, cancellation reconciliation and public release are not
+qualified merely by building the source archive.

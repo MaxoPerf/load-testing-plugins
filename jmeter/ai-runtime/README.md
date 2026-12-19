@@ -1,4 +1,4 @@
-# AI runtime assertions for Apache JMeter
+# AI runtime assertions and decisions for Apache JMeter
 
 Attach a Groovy JSR223 Assertion to an HTTP sampler to ask a local MiniPerf
 runtime bridge to evaluate the response. For example, check that an order
@@ -102,6 +102,52 @@ ending in `+json`. Serialized requests cannot exceed 131072 bytes.
 Application headers stay on the worker. The assertion checks for echoed
 credentials, but the response body itself is shared with the bridge. Use
 test data approved for the configured provider.
+
+## Select a branch with version 3
+
+Use the JMX and sibling `runtime.groovy` from the same MiniPerf export. The
+launcher sets `MINIPERF_RUNTIME_PROTOCOL=3`, the loopback port and the
+short-lived token. The setup thread must negotiate `aiControlV1` before
+JMeter sends any application requests. Keep each worker on its own grant.
+
+To generate the control worker alone, enable the fourth argument. The empty
+list means this example has no separate runtime assertions.
+
+```bash
+node --experimental-strip-types --input-type=module <<'JS'
+import { writeFileSync } from 'node:fs';
+import { jmeterRuntimePlugin } from './jmeter/ai-runtime/plugin.ts';
+
+writeFileSync('runtime.groovy', jmeterRuntimePlugin([], 5000, {}, true));
+JS
+```
+
+For example, a plan can ask whether an order is ready and issue one of two
+requests. The bridge holds the question and validates the reviewed path.
+Use Groovy JSR223 Samplers with script caching and `runtime.groovy` for the
+following commands. Put the JSON in **Parameters**.
+
+| Position | Parameters |
+| --- | --- |
+| Once in a setup thread group | `{"op":"handshake"}` |
+| Immediately before the order HTTP sampler | `{"op":"guard"}` |
+| After the order HTTP sampler | `{"op":"start","index":0,"kind":"if","id":"ready","path":"steps[1]","offset":0,"stride":1,"slots":["then","else"]}` |
+| After both If Controllers | `{"op":"terminal","index":0}` |
+
+Use the If Controller expression `${__groovy(vars.get('mp_control_0') == 'then')}`
+for the receipt request and replace `then` with `else` for the pending request.
+Put a guard before each HTTP sampler and use `${mp_timeout}` for both HTTP
+timeouts. Disable redirects. The guard checks the enclosing deadline.
+Set the thread group's action on sampler error to **Stop Thread**. Add a
+final JSR223 Assertion with the same script and `{"op":"verify"}` under each
+HTTP sampler so a failed sample closes its active visit.
+
+The worker sends bounded evidence to `/v3/control`. It waits for the host to
+acknowledge the typed decision before selecting a branch. A missing receipt,
+an unknown label or a string in place of a boolean stops the thread. Check
+the bridge receipts and JMeter log for failures. Control samplers stay out of
+the JTL. A wait or loop refresh is a measured HTTP sampler. User, iteration,
+loop index and observation attempt all start at one for version 3.
 
 ## Test and build
 
