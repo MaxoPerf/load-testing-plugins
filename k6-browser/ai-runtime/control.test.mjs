@@ -9,7 +9,7 @@ const origin='https://shop.example';
 const steps=[{kind:'go',url:origin+'/'},{kind:'if',node:{id:'stock',path:'steps[1]'},hasElse:true,
   then:[{kind:'click',selector:'#buy'}],else:[{kind:'click',selector:'#wait'}]}];
 
-function harness({changed=false,stale=false,mode,program=steps,replies=[false],failSelector,protocol='3',duplicateKind,lostTerminal=false,slowOrigin=false,slowTarget=false,afterClickUrl,detachedAfterClick=false,readinessFailure,refuseKind,jumpOnTerminal=false}={}) {
+function harness({timeoutKind,changed=false,stale=false,mode,program=steps,replies=[false],failSelector,protocol='3',duplicateKind,lostTerminal=false,slowOrigin=false,slowTarget=false,afterClickUrl,detachedAfterClick=false,readinessFailure,refuseKind,jumpOnTerminal=false}={}) {
   const source=k6BrowserRuntimePlugin(program,origin,'function snapshot(){}',{user:2,iteration:3},mode);
   const answers=[...replies];let now=0,clicked=false,loading=false;
   const effects=[],frames=[],counts=[];
@@ -38,6 +38,7 @@ function harness({changed=false,stale=false,mode,program=steps,replies=[false],f
     const frame=JSON.parse(body);frames.push(frame);
     if(lostTerminal&&frame.kind==='terminal')throw Error('lost receipt');
     if(frame.kind===refuseKind)return {status:500,body:''};
+    if(frame.kind===timeoutKind){now+=1e4;return {status:0,body:''};}
     const result=frame.kind==='observation'?{schemaVersion:3,kind:'decision',observationId:stale?'stale':frame.observationId,value:answers.shift()}:{schemaVersion:3,kind:'acknowledgement'};
     let text=JSON.stringify(result);if(frame.kind===duplicateKind)text=text.replace(/}$/,',"value":true,"val\\u0075e":false}');
     return {status:200,body:text};
@@ -225,4 +226,11 @@ test('a passed receipt that expired before dispatch is replaced by a failure rec
   const terminals=frames.filter(f=>f.kind==='terminal');
   assert.equal(terminals.length,1);
   assert.equal(terminals[0].outcome,'operational_failure');
+});
+
+test('a transport that gives up at the visit deadline reports a timeout, not a refusal',async()=>{
+  const program=[{kind:'go',url:origin+'/'},{kind:'waitFor',node:{id:'wait',path:'steps[1]',maxAttempts:2,timeoutMs:2000,intervalMs:5000},steps:[]}];
+  const {runtime,frames}=harness({program,timeoutKind:'observation'});
+  await assert.rejects(runtime.run(),/RUNTIME_AI_TIMEOUT/);
+  assert.equal(frames.filter(f=>f.kind==='terminal').length,1);
 });

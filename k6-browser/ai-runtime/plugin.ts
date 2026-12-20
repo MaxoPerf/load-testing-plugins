@@ -30,7 +30,11 @@ const uuid=()=>{const bytes=new Uint8Array(crypto.randomBytes(16));bytes[6]=(byt
 function frame(kind,fields,deadline=Infinity){
  const remaining=deadline-Date.now();if(remaining<=0){const late=Error('RUNTIME_AI_TIMEOUT');late.unsent=true;throw late;}
  const response=http.post(endpoint,JSON.stringify({schemaVersion:3,kind,...fields}),{headers:{'content-type':'application/json',authorization:'Bearer '+__ENV.MINIPERF_RUNTIME_TOKEN},redirects:0,timeout:Math.max(1,Math.min(20000,remaining))+'ms',tags:{name:'__miniperf_runtime',miniperf_internal:'runtime'}});
- if(response.status!==200)throw Error('Runtime host rejected '+kind);
+ if(response.status!==200){
+  // The transport gave up at this visit's deadline, so report the deadline rather than a refusal.
+  if(response.status===0&&Number.isFinite(deadline)&&deadline-Date.now()<=50)throw Error('RUNTIME_AI_TIMEOUT');
+  throw Error('Runtime host rejected '+kind);
+ }
  if(typeof response.body!=='string'||response.body.length>16384)throw Error('Invalid runtime host response');
  let result;try{
   const stack=[];const tokens=response.body.match(/"(?:\\\\.|[^"\\\\])*"|[{}\\[\\]:,]/g)||[];
