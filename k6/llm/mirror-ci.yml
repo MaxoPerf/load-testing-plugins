@@ -26,5 +26,5 @@ jobs:
       - run: go test ./...
       # GOTOOLCHAIN: the image ships an older Go whose standard library fails the vulnerability check.
       - run: >
-          docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/xk6" -e GOTOOLCHAIN=go1.27.4
+          docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/xk6" -e GOTOOLCHAIN=go1.27.5
           grafana/xk6:1.5.1 lint --preset community --k6-version v2.4.0

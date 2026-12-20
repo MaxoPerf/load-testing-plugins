@@ -171,7 +171,7 @@ git -C "$work/mirror" tag v0.1.0
 [ "$(dock -w /work/mirror "$go_image" go list -m)" = "$module" ] || fail 'unexpected module path'
 dock -w /work/mirror "$go_image" go test ./...
 # The xk6 image ships an older Go; its standard library would fail the vulnerability check.
-dock -w /work/mirror -e GOTOOLCHAIN=go1.27.4 --entrypoint xk6 "$xk6_image" \
+dock -w /work/mirror -e GOTOOLCHAIN=go1.27.5 --entrypoint xk6 "$xk6_image" \
   lint --preset community --k6-version v2.4.0 /work/mirror
 
 echo '== mirror push'
