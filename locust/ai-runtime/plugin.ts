@@ -251,6 +251,7 @@ def run_controls(items, user, iteration, send, root_scope=None):
         visit_id = secrets.token_hex(16)
         observation_id, body_count, skipped = None, 0, list(children)
         outcome = 'operational_failure'
+        exhausted = False
         saved.pop(node.get('destination'), None)
 
         def body():
@@ -302,10 +303,11 @@ def run_controls(items, user, iteration, send, root_scope=None):
                         raise ValueError()
                     outcome = 'passed'
                     return
+                exhausted = True
                 raise ValueError('MiniPerf control attempts exhausted')
             finally:
                 _frame('terminal', visitId=visit_id, observationId=observation_id, outcome=outcome,
-                       bodyCount=body_count, skippedSlots=skipped)
+                       bodyCount=body_count, skippedSlots=skipped, **({'exhausted': True} if exhausted else {}))
 
     try:
         port = os.environ.get('MINIPERF_RUNTIME_PORT', '')

@@ -69,6 +69,21 @@ scoped.runControls(loop,1,1,(node,_deadline,scope)=>{
 },rootScope);
 assert.deepEqual(seen,[{outer:'kept'},{outer:'kept'}]);
 assert.deepEqual(rootScope.values,{outer:'kept'});
+// A final false wait or until decision exhausts only after acknowledgement.
+for(const kind of ['waitFor','until']){
+  const children=kind==='until'?{steps:[request('body')]}:{};
+  const items=[{kind,id:'poll',path:'steps[0]',maxAttempts:1,refresh:{},children}];
+  for(const [decision,exhausted] of [[false,true],['invalid',undefined],[true,undefined]]){
+    value=decision;
+    const runPoll=()=>runtime.runControls(items,1,1,()=>({status:200,body:'ok',headers:{},request:{headers:{}}}));
+    if(decision===true)runPoll();
+    else assert.throws(runPoll,/rejected/);
+    const terminal=terminals.at(-1);
+    assert.equal(terminal.exhausted,exhausted);
+    assert.equal(terminal.outcome,decision===true?'passed':'operational_failure');
+    assert.equal(terminal.bodyCount,kind==='until'?1:0);
+  }
+}
 // An assertion inside a bounded loop must use only the remaining budget.
 let clock=99, postTimeout;
 const assertion=runInNewContext(k6RuntimePlugin(['assertion'],1000,true).replace(/^import .*;$/gm,'').replace(/^export /gm,'')+'\n({evaluate,runtimeThresholds})',{

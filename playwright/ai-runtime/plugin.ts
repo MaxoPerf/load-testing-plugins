@@ -93,7 +93,8 @@ async function runControls(rows,driver,{user=1,iteration=1}={}){
     await frame('visit-start',{visitId,nodeId:node.id,path:node.path,user,iteration,loop},parent);
     const signal=node.timeoutMs?AbortSignal.any([parent,AbortSignal.timeout(node.timeoutMs)]):parent;
     let observationId=null,bodyCount=0,skippedSlots=kind==='while'?[row.bodySlot]:[],saved,staleObservationId;
-    const finish=outcome=>frame('terminal',{visitId,observationId,outcome,bodyCount,skippedSlots,...(outcome==='operational_failure'&&{staleObservationId})},outcome==='passed'?AbortSignal.any([signal,AbortSignal.timeout(5000)]):AbortSignal.timeout(5000));
+    let exhausted=false;
+    const finish=outcome=>frame('terminal',{visitId,observationId,outcome,bodyCount,skippedSlots,...(outcome==='operational_failure'&&{staleObservationId,...(exhausted&&{exhausted:true})})},outcome==='passed'?AbortSignal.any([signal,AbortSignal.timeout(5000)]):AbortSignal.timeout(5000));
     async function enterBody(){
       skippedSlots=[];
       const outer=scope.loop;
@@ -149,7 +150,10 @@ async function runControls(rows,driver,{user=1,iteration=1}={}){
           if(!value){if(!bodyCount)skippedSlots=[row.bodySlot];break;}
           await enterBody();
         }else if(value)break;
-        if(attempt===max)throw Error('RUNTIME_AI_ATTEMPTS_EXHAUSTED');
+        if(attempt===max){
+          exhausted=true;
+          throw Error('RUNTIME_AI_ATTEMPTS_EXHAUSTED');
+        }
         await delay(node.intervalMs,undefined,{signal});
       }
       signal.throwIfAborted();

@@ -162,3 +162,21 @@ test('explicit browser channel is bound to the launcher environment',()=>{
   }
   assert.throws(()=>k6BrowserRuntimePlugin(steps,origin,'function snapshot(){}',{browser:'unknown'}),/Unsupported reviewed browser/);
 });
+
+test('only completed final attempts carry the exhaustion marker',async()=>{
+  for (const kind of ['while','until','waitFor']) {
+    for (const failed of kind==='waitFor' ? [false] : [false,true]) {
+      const node={id:'poll',path:'steps[1]',maxAttempts:1,timeoutMs:1000,intervalMs:1};
+      const program=[{kind:'go',url:origin+'/'},{kind,node,bodySlot:'steps',steps:[{kind:'click',selector:'#work'}]}];
+      const {runtime,frames,effects}=harness({program,replies:[kind==='while'],failSelector:failed?'#work':undefined});
+      await assert.rejects(runtime.run(),failed ? /RUNTIME_AI_BROWSER_FAILED/ : /RUNTIME_AI_ATTEMPTS_EXHAUSTED/);
+      const terminal=frames.at(-1);
+      assert.equal(terminal.kind,'terminal');
+      assert.equal(terminal.outcome,'operational_failure');
+      assert.equal(terminal.bodyCount,kind==='waitFor'?0:1);
+      assert.deepEqual(effects,kind==='waitFor'||failed?[origin+'/']:[origin+'/','#work']);
+      if (failed) assert.equal(Object.hasOwn(terminal,'exhausted'),false);
+      else assert.equal(terminal.exhausted,true);
+    }
+  }
+});

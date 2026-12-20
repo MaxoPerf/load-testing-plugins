@@ -395,7 +395,11 @@ function controlScript(timeoutMs:number) {
         def node = visit.node
         if (node.index != command.index) throw new IOException()
         if (command.op == 'attempt') {
-            if (visit.attempt >= node.maxAttempts) throw new IOException()
+            if (visit.attempt >= node.maxAttempts) {
+                // A new attempt starts only after the previous check and body finished.
+                visit.exhausted = visit.attempt == node.maxAttempts && vars.get(key) == 'again'
+                throw new IOException()
+            }
             if (visit.attempt > 0) Thread.sleep(Math.min(node.intervalMs as long, remaining()))
             remaining()
             visit.attempt++
@@ -435,8 +439,10 @@ function controlScript(timeoutMs:number) {
         if (send && visits && !visits.last().closing) {
             def failed = visits.last()
             try {
-                send(failed.ids + [kind:'terminal', outcome:'operational_failure',
-                    bodyCount:failed.bodyCount, skippedSlots:failed.skippedSlots])
+                def terminal = failed.ids + [kind:'terminal', outcome:'operational_failure',
+                    bodyCount:failed.bodyCount, skippedSlots:failed.skippedSlots]
+                if (failed.exhausted) terminal.exhausted = true
+                send(terminal)
             } catch (Exception refused) {
                 log.error('MiniPerf control receipt was not confirmed')
             }

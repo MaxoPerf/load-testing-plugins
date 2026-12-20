@@ -67,6 +67,23 @@ try: ns['run_controls'](bad,1,1,unsafe,{})
 except exc.StopTest: pass
 else: raise AssertionError('unsafe evidence accepted')
 assert terminals[-1]['skippedSlots']==['then','else']
+for kind in ('waitFor','until'):
+ children={'steps':[dict(kind='request')]} if kind=='until' else {}
+ items=[dict(kind=kind,id='poll',path='steps[0]',maxAttempts=1,refresh={},children=children)]
+ for decision in (False,None,True):
+  def poll_frame(kind, **fields):
+   if kind=='observation': return decision
+   if kind=='acknowledgement' and decision is None: raise ValueError()
+   if kind=='terminal': terminals.append(fields)
+  ns['_frame']=poll_frame
+  try: ns['run_controls'](items,1,1,send,{})
+  except exc.StopTest: assert decision is not True
+  else: assert decision is True
+  terminal=terminals[-1]
+  assert terminal.get('exhausted') is (True if decision is False else None)
+  assert terminal['outcome']==('passed' if decision is True else 'operational_failure')
+  assert terminal['bodyCount']==(1 if kind=='until' else 0)
+
 `;
 const result=spawnSync('python3',['-c',python],{input:source,encoding:'utf8'});
 assert.equal(result.status,0,result.stderr);

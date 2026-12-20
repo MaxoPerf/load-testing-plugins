@@ -154,6 +154,12 @@ unrecognized reply, or missed deadline. Never guess a branch.
    cancellation when execution stops early. Never treat a missing
    terminal receipt as an intentional skip.
 
+   Set `"exhausted":true` only on an `operational_failure` terminal when
+   the final permitted check was acknowledged and another attempt would
+   have been needed. For a true final `while` check, send the marker only
+   after its body completes successfully. A failed action, expired deadline
+   or cancellation omits the field, even when the last body was entered.
+
    ```json
    {"schemaVersion":3,"kind":"terminal","visitId":"v1","observationId":"o1","outcome":"passed","bodyCount":0,"skippedSlots":["then"]}
    ```

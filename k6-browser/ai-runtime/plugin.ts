@@ -86,6 +86,7 @@ export default async function(){
     const bounded=['waitFor','while','until'].includes(row.kind);
     const deadline=Math.min(outerDeadline,Date.now()+(bounded?row.node.timeoutMs:20000));
     let observationId=null,bodyCount=0,terminal=false,staleObservationId;
+    let exhausted=false;
     let skippedSlots=row.kind==='if'?(row.hasElse?['then','else']:['then']):row.kind==='switch'?row.node.labels.map(label=>'cases.'+label):['while','until'].includes(row.kind)?[row.bodySlot]:[];
     const changed=()=>{staleObservationId=observationId;throw Error('RUNTIME_AI_TARGET_CHANGED');};
     const check=()=>{if(Date.now()>=deadline)throw Error('RUNTIME_AI_TIMEOUT');};
@@ -110,9 +111,11 @@ export default async function(){
        if(row.kind==='while'){
         if(!value)break;
         bodyCount++;skippedSlots=[];await run(row.steps,loop.concat(attempt),deadline);check();
-        if(attempt===row.node.maxAttempts)throw Error('RUNTIME_AI_ATTEMPTS_EXHAUSTED');
        }else if(value)break;
-       else if(attempt===row.node.maxAttempts)throw Error('RUNTIME_AI_ATTEMPTS_EXHAUSTED');
+       if(attempt===row.node.maxAttempts){
+        exhausted=true;
+        throw Error('RUNTIME_AI_ATTEMPTS_EXHAUSTED');
+       }
        check();sleep(Math.min(row.node.intervalMs,Math.max(0,deadline-Date.now()))/1000);check();
       }
      }else{
@@ -128,7 +131,7 @@ export default async function(){
      if(row.kind==='decide')variables[row.node.destination]=value;
     }catch(error){
      if(!terminal){
-      terminal=true;frame('terminal',{visitId,observationId,staleObservationId,outcome:'operational_failure',bodyCount,skippedSlots});
+      terminal=true;frame('terminal',{visitId,observationId,staleObservationId,outcome:'operational_failure',bodyCount,skippedSlots,...(exhausted&&{exhausted:true})});
      }
      throw error;
     }

@@ -190,6 +190,7 @@ export function runControls(items,user,iteration,send,rootScope){
     if(destination)saved.delete(destination);
     frame('visit-start',{visitId,nodeId:node.id,path:node.path,user,iteration,loop},deadline);
     let observationId=null,bodyCount=0,skippedSlots=Object.keys(children),outcome='operational_failure';
+    let exhausted=false;
     const body=()=>{
       skippedSlots=[];
       sequence(children.steps||children.do,loop.concat(++bodyCount),deadline,scope?.fork());
@@ -222,9 +223,11 @@ export function runControls(items,user,iteration,send,rootScope){
         outcome='passed';
         return;
       }
+      remaining(deadline);
+      exhausted=true;
       throw Error('MiniPerf control attempts exhausted');
     } finally {
-      frame('terminal',{visitId,observationId,outcome,bodyCount,skippedSlots},outcome==='passed'?deadline:Infinity);
+      frame('terminal',{visitId,observationId,outcome,bodyCount,skippedSlots,...(exhausted?{exhausted:true}:{})},outcome==='passed'?deadline:Infinity);
     }
   }
 

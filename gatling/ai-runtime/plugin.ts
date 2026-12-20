@@ -314,6 +314,7 @@ const controlSource=String.raw`
     final String id = nextAttempt();
     long deadline;
     int attempt, bodies;
+    boolean atLimit;
     String observation;
     String kind = "", slots = "";
     JsonNode value;
@@ -536,6 +537,7 @@ const controlSource=String.raw`
   public static Session body(Session s) { current(s).bodies++; return s; }
   public static boolean more(Session s, int maximum, boolean onTrue) {
     Visit v = current(s);
+    v.atLimit = v.attempt == maximum;
     return v.attempt < maximum && (v.value == null || selected(s) == onTrue);
   }
   public static Duration interval(Session s, long ms) { return delay(s,current(s).attempt == 0 ? 0 : ms); }
@@ -552,10 +554,14 @@ const controlSource=String.raw`
     return exchange(s -> {
       Visit v = current(s);
       require(v.value != null && now() < v.deadline && !STOP.exists());
-      if (kind.equals("while")) require(!selected(s));
-      if (kind.equals("until") || kind.equals("waitFor")) require(selected(s));
+      boolean needsMore = kind.equals("while") ? selected(s)
+          : (kind.equals("until") || kind.equals("waitFor")) && !selected(s);
+      require(!needsMore || v.atLimit);
+      var frame = terminal(v,needsMore ? "operational_failure" : "passed",skippedSlots(v,kind,slots));
+      if (needsMore) frame.put("exhausted",true);
       state(s).stack.removeLast();
-      return control(terminal(v,"passed",skippedSlots(v,kind,slots)),v.deadline).thenAccept(ack -> {
+      return control(frame,v.deadline).thenAccept(ack -> {
+        require(!needsMore);
         if (!destination.isEmpty()) state(s).saved.put(destination,v.value);
       });
     });
