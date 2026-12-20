@@ -72,3 +72,24 @@ test('bounded bodies expose their current loop and restore the outer loop after 
   });
   assert.deepEqual(seen,[[0,1,2,true,false,1],[0,1,2,true,false,1],[1,2,2,false,true,1],[0,1,1,true,true,undefined]]);
 });
+
+test('host capture negotiates before attaching and sends a capture reference',async()=>{
+  const script=playwrightRuntimePlugin(steps,{...options,hostCapture:true});
+  assert.equal(spawnSync(process.execPath,['--input-type=module','--check'],{input:script}).status,0);
+  assert.ok(script.indexOf("await frame('handshake'")<script.indexOf('await chromium.connectOverCDP('));
+  assert.doesNotMatch(script,/chromium\.launch\(/);
+  const source=nodeControlPlugin(true);
+  const walker=source.slice(source.indexOf('async function runControls'));
+  const frames=[];
+  const frame=async(kind,data)=>{frames.push({kind,...data});return {value:true};};
+  const run=new Function('journey','frame','stop','randomUUID','delay',walker+';return runControls')(
+    async()=>({}),frame,new AbortController(),()=> 'visit',async()=>{});
+  await run([{kind:'if',node:{id:'d',path:'x',children:['then']},then:[],else:[],hasElse:false}],{
+    async observe(_node,send,confirm){
+      const reply=await send({mode:'decide',observationId:'sample',pngBase64:'driver-pixels'});
+      await confirm('sample',reply.value);
+      return reply.value;
+    },
+  });
+  assert.deepEqual(frames.find(f=>f.kind==='observation').evidence,{kind:'capture'});
+});

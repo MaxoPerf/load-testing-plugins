@@ -1,5 +1,5 @@
 /** Shared by the Node browser exporters. Each engine supplies its own native driver. */
-export function nodeControlPlugin():string {
+export function nodeControlPlugin(hostCapture=false):string {
   return String.raw`
 import {randomUUID} from 'node:crypto';
 import {createReadStream,writeSync} from 'node:fs';
@@ -108,7 +108,7 @@ async function runControls(rows,driver,{user=1,iteration=1}={}){
       const send=async(evidence,active=signal)=>{
         if(reply||!evidence?.observationId||evidence.mode!=='decide')throw Error('Invalid browser evidence');
         observationId=evidence.observationId;
-        reply=await frame('observation',{visitId,observationId,attempt,evidence},active);
+        reply=await frame('observation',{visitId,observationId,attempt,${hostCapture?"evidence:{kind:'capture'}":'evidence'}},active);
         if(node.labels?typeof reply.value!=='string'||!node.labels.includes(reply.value):typeof reply.value!=='boolean')
           throw Error('RUNTIME_AI_DECISION_INVALID');
         return reply;
@@ -176,6 +176,7 @@ interface PlaywrightOptions {
   origin:string;
   runtimeModule:string;
   playwrightModule:string;
+  hostCapture?:boolean;
   browser?:'chrome'|'chromium';
   user?:number;
   iteration?:number;
@@ -192,11 +193,12 @@ export function playwrightRuntimePlugin(steps:unknown[],options:PlaywrightOption
 import {evaluateRuntime} from ${JSON.stringify(runtimeModule)};
 const runtimeModule=${JSON.stringify(runtimeModule)};
 const steps=${JSON.stringify(steps)},origin=${JSON.stringify(origin)};
-${nodeControlPlugin()}
+${nodeControlPlugin(options.hostCapture)}
 const {chromium}=playwright;
-const browser=await chromium.launch({headless:true,channel:${JSON.stringify(browser)},
+const browser=${options.hostCapture?
+  "await chromium.connectOverCDP(process.env.MINIPERF_CONTROL_BROWSER_WS,{timeout:10000})":`await chromium.launch({headless:true,channel:${JSON.stringify(browser)},
   executablePath:${browser==='chrome'?'process.env.MINIPERF_TEST_CHROME':'process.env.MINIPERF_RUNTIME_CHROMIUM_PATH??chromium.executablePath()'},
-  handleSIGINT:false,handleSIGTERM:false,timeout:20000});
+  handleSIGINT:false,handleSIGTERM:false,timeout:20000})`};
 try {
   const context=await browser.newContext({viewport:{width:800,height:600},serviceWorkers:'block'});
   context.setDefaultTimeout(15000);

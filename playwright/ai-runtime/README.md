@@ -43,3 +43,5 @@ playwright/ai-runtime/test.sh ../miniperf
 ```
 
 The tests use a local shop and scripted decisions. They check real page effects, masked evidence, nested visits, exhaustion, cancellation and rejected receipts. They do not contact a model provider.
+
+A launcher that owns the browser and independently verifies its page can set `hostCapture: true` and supply the private CDP endpoint in `MINIPERF_CONTROL_BROWSER_WS`. The generated adapter connects after its host handshake, executes the actions through Playwright, and sends a capture reference for each observation. The host captures and confirms the same page before acknowledging the decision.
