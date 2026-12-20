@@ -79,7 +79,8 @@ export default async function(){
     await checkOrigin();const visitId=uuid();frame('visit-start',{visitId,nodeId:row.node.id,path:row.node.path,user,iteration,loop},outerDeadline);
     const bounded=['waitFor','while','until'].includes(row.kind);
     const deadline=Math.min(outerDeadline,Date.now()+(bounded?row.node.timeoutMs:20000));
-    let observationId=null,bodyCount=0,terminal=false;
+    let observationId=null,bodyCount=0,terminal=false,staleObservationId;
+    const changed=()=>{staleObservationId=observationId;throw Error('RUNTIME_AI_TARGET_CHANGED');};
     const check=()=>{if(Date.now()>=deadline)throw Error('RUNTIME_AI_TIMEOUT');};
     const observe=async attempt=>{
      check();const before=await capture();check();observationId=uuid();
@@ -87,10 +88,10 @@ export default async function(){
      const result=frame('observation',{visitId,observationId,attempt,evidence},deadline);
      if(Object.keys(result).length!==4||result.observationId!==observationId||(row.node.labels?typeof result.value!=='string'||!row.node.labels.includes(result.value):typeof result.value!=='boolean'))throw Error('RUNTIME_AI_DECISION_INVALID');
      check();const fresh=await capture();check();
-     if(stable(before.snapshot)!==stable(fresh.snapshot)||before.png!==fresh.png)throw Error('RUNTIME_AI_TARGET_CHANGED');
+     if(stable(before.snapshot)!==stable(fresh.snapshot)||before.png!==fresh.png)changed();
      frame('acknowledgement',{visitId,observationId},deadline);
      const after=await capture();check();
-     if(stable(fresh.snapshot)!==stable(after.snapshot)||fresh.png!==after.png)throw Error('RUNTIME_AI_TARGET_CHANGED');
+     if(stable(fresh.snapshot)!==stable(after.snapshot)||fresh.png!==after.png)changed();
      return result.value;
     };
     try{
@@ -119,7 +120,11 @@ export default async function(){
      frame('terminal',{visitId,observationId,outcome:'passed',bodyCount,skippedSlots},bounded?deadline:outerDeadline);terminal=true;
      if(row.kind==='decide')variables[row.node.destination]=value;
     }catch(error){
-     if(!terminal)frame('terminal',{visitId,observationId,outcome:'operational_failure',bodyCount,skippedSlots:[]});
+     if(!terminal){
+      const skippedSlots=!staleObservationId||bodyCount?[]:row.kind==='if'?(row.hasElse?['then','else']:['then']):
+       row.kind==='switch'?row.node.labels.map(label=>'cases.'+label):row.kind==='while'?[row.bodySlot]:[];
+      frame('terminal',{visitId,observationId,staleObservationId,outcome:'operational_failure',bodyCount,skippedSlots});
+     }
      throw error;
     }
    }

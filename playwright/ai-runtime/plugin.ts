@@ -92,8 +92,8 @@ async function runControls(rows,driver,{user=1,iteration=1}={}){
     const {node,kind}=row,visitId=randomUUID();
     await frame('visit-start',{visitId,nodeId:node.id,path:node.path,user,iteration,loop},parent);
     const signal=node.timeoutMs?AbortSignal.any([parent,AbortSignal.timeout(node.timeoutMs)]):parent;
-    let observationId=null,bodyCount=0,skippedSlots=[],saved;
-    const finish=outcome=>frame('terminal',{visitId,observationId,outcome,bodyCount,skippedSlots},outcome==='passed'?AbortSignal.any([signal,AbortSignal.timeout(5000)]):AbortSignal.timeout(5000));
+    let observationId=null,bodyCount=0,skippedSlots=[],saved,staleObservationId;
+    const finish=outcome=>frame('terminal',{visitId,observationId,outcome,bodyCount,skippedSlots,...(outcome==='operational_failure'&&{staleObservationId})},outcome==='passed'?AbortSignal.any([signal,AbortSignal.timeout(5000)]):AbortSignal.timeout(5000));
     const enterBody=()=>walk(row.steps,[...loop,++bodyCount],signal);
     async function check(attempt){
       signal.throwIfAborted();
@@ -111,7 +111,15 @@ async function runControls(rows,driver,{user=1,iteration=1}={}){
         await frame('acknowledgement',{visitId,observationId},active);
         confirmed=true;
       };
-      const value=await driver.observe(node,send,confirm,signal);
+      let value;
+      try{value=await driver.observe(node,send,confirm,signal);}
+      catch(error){
+        if(reply&&error.message==='RUNTIME_AI_TARGET_CHANGED'){
+          staleObservationId=observationId;
+          if(kind==='while'&&!bodyCount)skippedSlots=[row.bodySlot];
+        }
+        throw error;
+      }
       signal.throwIfAborted();
       if(!confirmed||value!==reply.value)throw Error('RUNTIME_AI_RECEIPT_UNCONFIRMED');
       return value;

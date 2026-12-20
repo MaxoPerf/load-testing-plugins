@@ -9,7 +9,7 @@ const origin='https://shop.example';
 const steps=[{kind:'go',url:origin+'/'},{kind:'if',node:{id:'stock',path:'steps[1]'},hasElse:true,
   then:[{kind:'click',selector:'#buy'}],else:[{kind:'click',selector:'#wait'}]}];
 
-function harness({stale=false,mode,program=steps,replies=[false],failSelector}={}) {
+function harness({changed=false,stale=false,mode,program=steps,replies=[false],failSelector}={}) {
   const source=k6BrowserRuntimePlugin(program,origin,'function snapshot(){}',{user:2,iteration:3},mode);
   const answers=[...replies];
   const effects=[],frames=[],counts=[];
@@ -22,7 +22,7 @@ function harness({stale=false,mode,program=steps,replies=[false],failSelector}={
       if(code.includes('location.origin'))return origin;
       if(code.includes('querySelectorAll'))return {metadata:{viewport:{width:800,height:600},elements:[],masks:[]},destinations:[],ids:[]};
     },
-    screenshot:async()=>{const image=new Uint8Array(24);image[18]=3;image[19]=32;image[22]=2;image[23]=88;return image.buffer;},
+    screenshot:async()=>{const image=new Uint8Array(24);if(changed&&frames.some(f=>f.kind==="observation"))image[0]=1;image[18]=3;image[19]=32;image[22]=2;image[23]=88;return image.buffer;},
   };
   const http={post(url,body,options){
     assert.equal(url,'http://127.0.0.1:3456/v3/control');
@@ -96,4 +96,13 @@ test('a failed entered body is counted and never reported as a skip',async()=>{
   assert.equal(terminal.outcome,'operational_failure');
   assert.equal(terminal.bodyCount,1);
   assert.deepEqual(terminal.skippedSlots,[]);
+});
+
+test('changed pixels fail with a stale observation reference and withhold both actions',async()=>{
+  const {runtime,effects,frames}=harness({changed:true});
+  await assert.rejects(runtime.run(),/RUNTIME_AI_TARGET_CHANGED/);
+  assert.deepEqual(effects,[origin+'/']);
+  assert.deepEqual(frames.map(f=>f.kind),['handshake','visit-start','observation','terminal']);
+  assert.equal(frames.at(-1).staleObservationId,frames[2].observationId);
+  assert.deepEqual(frames.at(-1).skippedSlots,['then','else']);
 });
