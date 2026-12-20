@@ -67,9 +67,11 @@ def _protect(response, body, token):
     # Keep headers on this worker and reject echoes in raw and decoded JSON.
     values = {token}
     content_type = None
+    # A HEAD reply describes the resource a GET would return. Its type is not evidence.
+    ${controls?"head = getattr(response.request, 'method', None) == 'HEAD' and not body":"head = False"}
     for source in (response, response.request):
         for name, value in source.headers.items():
-            if source is response and name.lower() == 'content-type':
+            if source is response and name.lower() == 'content-type' and not head:
                 if content_type is not None:
                     raise ValueError()
                 content_type = value.split(';', 1)[0].strip().lower()
@@ -114,7 +116,7 @@ def _protect(response, body, token):
         raise ValueError()
 
     inspect(body)
-    ${controls?"if response.request.method == 'HEAD' and not body:\n        return\n    ":''}if (content_type or '').endswith('json') or body.lstrip().startswith(('[', '{', '"')):
+    ${controls?"if head:\n        return\n    ":''}if (content_type or '').endswith('json') or body.lstrip().startswith(('[', '{', '"')):
         inspect(json.loads(body, parse_constant=invalid_constant))
 
 
@@ -293,9 +295,10 @@ def run_controls(items, user, iteration, send, root_scope=None):
         # The outer timer also bounds any nested timer, native request or interval.
         limit = node['timeoutMs'] / 1000 if 'timeoutMs' in node else None
         with gevent.Timeout(limit, TimeoutError()):
-            _frame('visit-start', visitId=visit_id, nodeId=node['id'], path=node['path'],
-                   user=user, iteration=iteration, loop=loop)
             try:
+                # A refused or lost visit-start still gets a failure receipt that lists every skipped slot.
+                _frame('visit-start', visitId=visit_id, nodeId=node['id'], path=node['path'],
+                       user=user, iteration=iteration, loop=loop)
                 for attempt in range(1, node.get('maxAttempts', 1) + 1):
                     if attempt > 1:
                         gevent.sleep(node['intervalMs'] / 1000)

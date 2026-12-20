@@ -144,3 +144,46 @@ assert.equal(new Set(attempts).size,6);
 env.MINIPERF_RUNTIME_PROTOCOL='1';
 assert.throws(authorize,/rejected/);
 assert.equal(attempts.length,6);
+
+// Evidence rules for bounded checks, on a runtime whose bridge answers per frame kind.
+function bridge(reply){
+  const sent=[];
+  const bridgeRuntime=runInNewContext(source.replace(/^import .*;$/gm,'').replace(/^export /gm,'')+'\n({runControls,runtimeThresholds})',{
+    __ENV:{...env,MINIPERF_RUNTIME_PROTOCOL:'3'},crypto:{randomBytes},exec:{test:{options,abort(){throw Error('rejected');}}},sleep(){},check:()=>true,
+    http:{CookieJar:class {},post(_url,payload){
+      const f=JSON.parse(payload);sent.push(f);
+      return reply(f)??{status:200,body:JSON.stringify(f.kind==='observation'?{schemaVersion:3,kind:'decision',observationId:f.observationId,value:true}:{schemaVersion:3,kind:'acknowledgement'})};
+    }}
+  });
+  options.thresholds=bridgeRuntime.runtimeThresholds;
+  return {run:(items,response)=>bridgeRuntime.runControls(items,1,1,()=>response),sent};
+}
+const gate=[{kind:'waitFor',id:'poll',path:'steps[0]',maxAttempts:1,refresh:{},children:{}}];
+const evidenceOf=(method,headers,body='',contentType='text/html')=>({status:200,body,headers:{'Content-Type':contentType},request:{method,headers}});
+{
+  // A HEAD reply is bodyless and its type belongs to the resource, so it is not unsupported evidence.
+  const head=bridge(()=>undefined);
+  head.run(gate,evidenceOf('HEAD',{}));
+  assert.equal(head.sent.find(f=>f.kind==='observation').evidence.body,'');
+  assert.throws(()=>bridge(()=>undefined).run(gate,evidenceOf('GET',{})),/rejected/);
+  assert.throws(()=>bridge(()=>undefined).run(gate,evidenceOf('HEAD',{},'x')),/rejected/);
+}
+for(const [name,field] of [['Cookie','sid=sk-91d7; theme=dark'],['Set-Cookie','sid=sk-91d7; Path=/; HttpOnly, lang=en; Path=/']]){
+  // Cookie values travel in raw headers, not only in the cookie jar.
+  const headers=name==='Set-Cookie'?{[name]:field}:{};
+  const requestHeaders=name==='Cookie'?{[name]:field}:{};
+  const response=body=>({status:200,body,headers:{'Content-Type':'text/plain',...headers},request:{method:'GET',headers:requestHeaders}});
+  assert.throws(()=>bridge(()=>undefined).run(gate,response('sk-91d7')),/rejected/);
+  bridge(()=>undefined).run(gate,response('ready'));
+}
+{
+  // A refused visit-start still reports every skipped slot. It never opens a visit silently.
+  const refused=bridge(f=>f.kind==='visit-start'?{status:500,body:''}:undefined);
+  const branch=[{kind:'if',id:'ready',path:'steps[0]',children:{then:[],else:[]}}];
+  assert.throws(()=>refused.run(branch,evidenceOf('GET',{},'ok','text/plain')),/rejected/);
+  const terminal=refused.sent.at(-1);
+  assert.equal(terminal.kind,'terminal');
+  assert.equal(terminal.outcome,'operational_failure');
+  assert.equal(terminal.observationId,null);
+  assert.deepEqual(Array.from(terminal.skippedSlots),['then','else']);
+}

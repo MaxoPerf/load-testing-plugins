@@ -110,13 +110,20 @@ try {
         vars.putObject('mp_query_names', names)
         vars.putObject('mp_query_iteration', iteration)
     }
+    def paths = json.readTree(Parameters)
+    if (!paths.isObject() || paths.size() == 0) throw new IOException()
+    // A loop controller runs this extractor again inside one iteration. Discard its
+    // previous pass first, so a skipped, failed or partial pass never leaves an old value.
+    for (def entry : paths.fields()) {
+        String previous = 'mp_query_value_' + entry.key
+        vars.remove(previous)
+        names.remove(previous)
+    }
     if (SampleResult.getAssertionResults().any { it.isFailure() || it.isError() }) {
         SampleResult.setStartNextThreadLoop(true)
         return
     }
 
-    def paths = json.readTree(Parameters)
-    if (!paths.isObject() || paths.size() == 0) throw new IOException()
     def root = null
     def encoded = [:]
     def bodies = [:]
@@ -125,7 +132,7 @@ try {
         def path = entry.value
         if (!(entry.key ==~ /[A-Za-z_]\w{0,63}/)) throw new IOException()
         String key = 'mp_query_value_' + entry.key
-        if (!names.add(key)) throw new IOException()
+        names.add(key)
         if (path.isObject()) {
             if (path.has('form') || path.has('text')) {
                 failure = 'MiniPerf body correlation failed'

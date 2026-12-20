@@ -48,7 +48,8 @@ public final class MiniPerfRuntime {
       .proxy(HttpClient.Builder.NO_PROXY).version(HttpClient.Version.HTTP_1_1)
       .followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofMillis(TIMEOUT)).build();
   private static final Pattern SENSITIVE = Pattern.compile(
-      "(?i)password|passwd|passcode|secret|token|authorization|cookie|credential|api[-_ ]?key|private[-_ ]?key|access[-_ ]?key|session|signature|^pwd$");
+      "(?i)password|passwd|passcode|secret|token|authorization|cookie|credential|api[-_ ]?key|private[-_ ]?key|access[-_ ]?key|session|signature|email|phone"
+      + "|(?:^|[-_ ])(?:auth|pwd|key|csrf|xsrf|jwt)(?:$|[-_ ])");
   private static final Pattern VERDICT = Pattern.compile(
       "\\s*\\{\\s*\"outcome\"\\s*:\\s*\"(pass|fail)\"\\s*\\}\\s*");
 
@@ -123,7 +124,7 @@ public final class MiniPerfRuntime {
   private static void collect(Set<String> secrets, io.netty.handler.codec.http.HttpHeaders headers) {
     for (var entry : headers) {
       String name = entry.getKey(), value = entry.getValue();
-      if (!SENSITIVE.matcher(name).find()${controls ? " && !PRIVATE.matcher(name).find()" : ""}) continue;
+      if (!SENSITIVE.matcher(name).find()) continue;
       secrets.add(value.replaceFirst("(?i)^(bearer|basic)\\s+", ""));
       if (name.equalsIgnoreCase("cookie") || name.equalsIgnoreCase("set-cookie")) {
         for (String part : value.split(";")) {
@@ -142,9 +143,11 @@ public final class MiniPerfRuntime {
   private static Map<String,Object> evidence(Response response, Session session, String counter) throws Exception {
     int status = response.status().code();
     require(status >= 100 && status <= 599 && response.body().length() <= 32768);
+    // A HEAD reply describes the resource a GET would return. Its type is not evidence.
+    boolean head = response.body().length() == 0 && "HEAD".equals(String.valueOf(response.request().getMethod()));
     var media = response.headers().getAll("Content-Type");
     require(media.size() <= 1);
-    if (!media.isEmpty()) {
+    if (!media.isEmpty()${controls ? ' && !head' : ''}) {
       String type = media.get(0).split(";",2)[0].trim().toLowerCase(Locale.ROOT);
       require(type.equals("application/json") || type.equals("text/plain") ||
           type.matches("application/[a-z0-9._+-]+\\+json"));
@@ -411,8 +414,6 @@ const controlSource=String.raw`
     return Duration.ofMillis(end == Long.MAX_VALUE ? ms : Math.max(0, Math.min(ms,end-now())));
   }
 
-  private static final Pattern PRIVATE = Pattern.compile(
-      "(?i)email|phone|(?:^|[-_ ])(?:auth|pwd|key|csrf|xsrf|jwt)(?:$|[-_ ])");
   private static final Pattern PRIVATE_TEXT = Pattern.compile(
       "(?i)\\b(?:Bearer|Basic)\\s+\\S+|https?://[^\\s\"']+|\\beyJ[\\w-]*\\.[\\w-]*\\.[\\w-]*"
       + "|\\b[\\w.%+-]+@[\\w.-]+\\.[a-z]{2,}\\b|\\b\\w*(?:password|passwd|secret|token|authorization|cookie|api[_-]?key|signature)\\w*\\s*[:=]\\s*[^\\r\\n]*");
@@ -425,7 +426,7 @@ const controlSource=String.raw`
     while (fields.hasNext()) {
       var field = fields.next();
       String name = field.getKey();
-      if (SENSITIVE.matcher(name).find() || PRIVATE.matcher(name).find()) {
+      if (SENSITIVE.matcher(name).find()) {
         require(field.getValue().isValueNode());
         if (field.getValue().isTextual() || field.getValue().isNumber()) secrets.add(field.getValue().asText());
         fields.remove();
@@ -549,9 +550,12 @@ const controlSource=String.raw`
       for (Visit parent : row.stack) if (parent.bodies > 0) loop.add(parent.bodies);
       row.saved.remove(destination);
       v.deadline = timeout == 0 ? row.deadline() : Math.min(row.deadline(),now()+timeout);
+      // Open the visit before dispatch so a refused or lost visit-start still gets a failure
+      // receipt that lists every skipped slot.
+      row.stack.addLast(v);
       return control(Map.of("schemaVersion",3,"kind","visit-start","visitId",v.id,"nodeId",node,
           "path",path,"user",s.getLong("__miniperf_control_user"),"iteration",s.getInt("iteration")+1,
-          "loop",loop),v.deadline).thenAccept(ack -> row.stack.addLast(v));
+          "loop",loop),v.deadline);
     });
   }
 

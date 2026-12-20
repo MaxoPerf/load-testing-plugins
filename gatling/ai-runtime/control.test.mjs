@@ -27,3 +27,18 @@ test('request plans require authorization and combined plans negotiate control p
   assert.match(combined,/\/v2\/authorize/);
   assert.match(combined,/\/v3\/control/);
 });
+
+test('every mode masks the same credential header names and only bounded checks skip a HEAD type',()=>{
+  for(const source of [generate(['delivery'],10000),generate([],10000,{},true)]){
+    assert.match(source,/csrf\|xsrf\|jwt/);
+    assert.doesNotMatch(source,/PRIVATE\./);
+  }
+  assert.doesNotMatch(generate(['delivery'],10000),/&& !head/);
+  assert.match(generate([],10000,{},true),/media\.isEmpty\(\) && !head/);
+});
+
+test('a visit is open before its start frame so a refused start gets a failure receipt',()=>{
+  const source=generate([],10000,{},true);
+  assert.ok(source.indexOf('row.stack.addLast(v);')<source.indexOf('"kind","visit-start"'));
+  assert.doesNotMatch(source,/thenAccept\(ack -> row\.stack\.addLast\(v\)\)/);
+});

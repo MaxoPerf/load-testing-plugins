@@ -30,7 +30,12 @@ const secrets=await readJson(createReadStream('',{fd:3,signal:AbortSignal.any([s
 if(!Array.isArray(secrets)||!secrets.every(value=>typeof value==='string'))throw Error('Invalid secret input');
 
 async function frame(kind,fields,signal=stop.signal){
-  signal.throwIfAborted();
+  if(signal.aborted){
+    // Nothing left this worker. A caller can tell this apart from a lost reply.
+    const late=Error(stop.signal.aborted?'RUNTIME_AI_CANCELLED':'RUNTIME_AI_TIMEOUT');
+    late.unsent=true;
+    throw late;
+  }
   const body=JSON.stringify({schemaVersion:3,kind,...fields});
   if(Buffer.byteLength(body)>2*1024*1024)throw Error('Runtime frame too large');
   const response=await fetch(endpoint,{method:'POST',redirect:'error',body,
@@ -90,9 +95,8 @@ async function runControls(rows,driver,{user=1,iteration=1}={}){
 
   async function visit(row,loop,parent){
     const {node,kind}=row,visitId=randomUUID();
-    await frame('visit-start',{visitId,nodeId:node.id,path:node.path,user,iteration,loop},parent);
     const signal=node.timeoutMs?AbortSignal.any([parent,AbortSignal.timeout(node.timeoutMs)]):parent;
-    let observationId=null,bodyCount=0,skippedSlots=kind==='while'?[row.bodySlot]:[],saved,staleObservationId;
+    let observationId=null,bodyCount=0,skippedSlots=kind==='while'?[row.bodySlot]:kind==='if'||kind==='switch'?node.children:[],saved,staleObservationId;
     let exhausted=false;
     const finish=outcome=>frame('terminal',{visitId,observationId,outcome,bodyCount,skippedSlots,...(outcome==='operational_failure'&&{staleObservationId,...(exhausted&&{exhausted:true})})},outcome==='passed'?AbortSignal.any([signal,AbortSignal.timeout(5000)]):AbortSignal.timeout(5000));
     async function enterBody(){
@@ -131,9 +135,11 @@ async function runControls(rows,driver,{user=1,iteration=1}={}){
       if(!confirmed||value!==reply.value)throw Error('RUNTIME_AI_RECEIPT_UNCONFIRMED');
       return value;
     }
+    let closing=false;
     try{
+      // A refused or lost visit-start still gets a failure receipt that lists every skipped slot.
+      await frame('visit-start',{visitId,nodeId:node.id,path:node.path,user,iteration,loop},parent);
       if(node.destination)assign(scope,node.destination,undefined);
-      if(kind==='if'||kind==='switch')skippedSlots=node.children;
       const max=node.maxAttempts??1;
       for(let attempt=1;attempt<=max;attempt++){
         signal.throwIfAborted();
@@ -157,13 +163,15 @@ async function runControls(rows,driver,{user=1,iteration=1}={}){
         await delay(node.intervalMs,undefined,{signal});
       }
       signal.throwIfAborted();
+      closing=true;
+      await finish('passed');
     }catch(error){
-      await finish(stop.signal.aborted?'cancelled':'operational_failure');
+      // A passed receipt that left this worker is never followed by a second terminal.
+      if(!closing||error.unsent)await finish(stop.signal.aborted?'cancelled':'operational_failure');
       if(stop.signal.aborted)throw Error('RUNTIME_AI_CANCELLED');
       if(signal.aborted)throw Error('RUNTIME_AI_TIMEOUT');
       throw error;
     }
-    await finish('passed');
     signal.throwIfAborted();
     if(node.destination)assign(scope,node.destination,saved);
   }

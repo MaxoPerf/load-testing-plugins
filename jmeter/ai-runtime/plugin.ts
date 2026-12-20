@@ -83,12 +83,16 @@ static HttpRequest.Builder bridgeRequest(String port, String path, String token,
 
 Map protect(sample, String token, String body) {
     def secrets = [token] as Set
-    def addCookie = { String field ->
+    // Only the first pair of a Set-Cookie field is a value. The rest are attributes such as Path=/.
+    def addCookie = { String field, boolean attributes = false ->
         for (String item : field.split(';')) {
             int eq = item.indexOf('=')
             if (eq > 0) secrets.add(item.substring(eq + 1).trim().replaceAll(/^"|"$/, ''))
+            if (attributes) break
         }
     }
+    // A HEAD reply describes the resource a GET would return. Its type is not evidence.
+    boolean head = body.isEmpty() && sample.metaClass.respondsTo(sample, 'getHTTPMethod') && sample.getHTTPMethod() == 'HEAD'
     def cookies = sample.metaClass.respondsTo(sample, 'getCookies') ? sample.getCookies() : null
     if (cookies) {
         if (cookies.length() > 65536) throw new IOException()
@@ -103,7 +107,7 @@ Map protect(sample, String token, String body) {
             int separator = line.indexOf(':')
             if (separator <= 0) continue
             String name = line.substring(0, separator).trim()
-            if (response && name.equalsIgnoreCase('Content-Type')) {
+            if (response && !head && name.equalsIgnoreCase('Content-Type')) {
                 if (type != null) throw new IOException()
                 type = line.substring(separator + 1).split(';', 2)[0].trim().toLowerCase(Locale.ROOT)
                 if (!(type ==~ /text\/plain|application\/(?:[a-z0-9._-]+\+)?json/)) throw new IOException()
@@ -112,7 +116,7 @@ Map protect(sample, String token, String body) {
             String field = line.substring(separator + 1).trim()
             secrets.add(field)
             secrets.add(field.replaceFirst(/(?i)^(?:bearer|basic)\s+/, ''))
-            if (name =~ /(?i)cookie/) addCookie(field)
+            if (name =~ /(?i)cookie/) addCookie(field, name ==~ /(?i)set-cookie/)
         }
     }
     if (secrets.size() > 128) throw new IOException()
@@ -122,7 +126,7 @@ Map protect(sample, String token, String body) {
         }
     }
     inspect(body)
-    if (body.isEmpty() && sample.metaClass.respondsTo(sample, 'getHTTPMethod') && sample.getHTTPMethod() == 'HEAD') return [body:body, redacted:false]
+    if (head) return [body:body, redacted:false]
     if (!(type?.endsWith('json') || (body =~ /^\s*[\[{"]/))) {
         if (body.stripLeading().startsWith('<')) throw new IOException()
         String masked = privateText.matcher(body).replaceAll('[REDACTED]')

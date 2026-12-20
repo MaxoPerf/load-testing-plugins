@@ -83,6 +83,22 @@ for kind in ('waitFor','until'):
   assert terminal.get('exhausted') is (True if decision is False else None)
   assert terminal['outcome']==('passed' if decision is True else 'operational_failure')
   assert terminal['bodyCount']==(1 if kind=='until' else 0)
+# A HEAD reply is bodyless and its type belongs to the resource, so it is not unsupported evidence.
+def plain(method): return types.SimpleNamespace(status_code=200,_content=b'',headers={'Content-Type':'text/html'},request=types.SimpleNamespace(headers={},method=method))
+ns['_protect'](plain('HEAD'),'','token')
+try: ns['_protect'](plain('GET'),'','token')
+except ValueError: pass
+else: raise AssertionError('unsupported type accepted')
+# A refused visit-start still reports every skipped slot.
+def refuse(kind, **fields):
+ if kind=='visit-start': raise ValueError()
+ if kind=='terminal': terminals.append(fields)
+ns['_frame']=refuse
+try: ns['run_controls']([dict(kind='if',id='if',path='steps[0]',children={'then':[],'else':[]})],1,1,send,{})
+except exc.StopTest: pass
+else: raise AssertionError('refused visit-start accepted')
+assert terminals[-1]['outcome']=='operational_failure' and terminals[-1]['observationId'] is None
+assert terminals[-1]['skippedSlots']==['then','else']
 
 `;
 assert.doesNotMatch(locustRuntimePlugin(['check'],1000),/\/v2\/authorize/);

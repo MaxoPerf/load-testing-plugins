@@ -2,6 +2,7 @@ import {randomBytes} from 'node:crypto';
 import {runInNewContext} from 'node:vm';
 import assert from 'node:assert/strict';
 import {writeFileSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
 const [mode, engine, file, , feature] = process.argv.slice(2);
 const mod = await import('../' + engine + '/' + feature + '/plugin.ts');
 let source;
@@ -73,6 +74,53 @@ if (feature === 'correlation') {
     for (const [body, key] of [['{"0":"not an array"}',0],['["bad"]','0'],['["bad"]',-1],['["bad"]',1]]) {
       assert.throws(() => factory().extract({url,body}, {item:[key]}));
     }
+    // A repeated producer replaces its capture, so the second pass of a loop body queries its own ID.
+    const again = factory();
+    for (const id of ['one', 'two']) {
+      again.extract({url, body: JSON.stringify({id})}, {item: ['id']});
+      again.request('GET', url, {id: 'item'}, params);
+      assert.equal(calls.at(-1)[1], url + '?id=' + id);
+    }
+    // A failed repeat leaves no value from the previous pass. A fork never leaks into its parent.
+    assert.throws(() => again.extract({url, body: '{}'}, {item: ['id']}));
+    assert.throws(() => again.request('GET', url, {id: 'item'}, params));
+    const parent = factory();
+    parent.extract({url, body: '{"id":"outer"}'}, {item: ['id']});
+    const child = parent.fork();
+    child.extract({url, body: '{"id":"inner"}'}, {item: ['id'], other: ['id']});
+    child.request('GET', url, {id: 'item', o: 'other'}, params);
+    assert.equal(calls.at(-1)[1], url + '?id=inner&o=inner');
+    parent.request('GET', url, {id: 'item'}, params);
+    assert.equal(calls.at(-1)[1], url + '?id=outer');
+    assert.throws(() => parent.request('GET', url, {o: 'other'}, params));
+  }
+  if (engine === 'locust') {
+    // Run the generated module against a stub of Locust's exception module.
+    const python = `import sys, types
+exc = types.ModuleType('locust.exception'); exc.RescheduleTask = type('RescheduleTask', (Exception,), {})
+sys.modules['locust'] = types.ModuleType('locust'); sys.modules['locust.exception'] = exc
+ns = {}; exec(${JSON.stringify(source)}, ns)
+class Response:
+    url = 'https://example.test/books'; headers = {}
+    def __init__(self, body): self.content = body
+    def failure(self, message): pass
+variables = {}
+for value in (b'{"id":"one"}', b'{"id":"two"}'):
+    ns['extract'](Response(value), {'item': ['id']}, variables)
+    assert ns['query']({'id': 'item'}, variables) == {'id': value[7:10].decode()}
+try: ns['extract'](Response(b'{}'), {'item': ['id']}, variables)
+except exc.RescheduleTask: pass
+else: raise AssertionError('missing id accepted')
+assert variables == {}
+`;
+    const run = spawnSync('python3', ['-IB', '-'], {input: python, encoding: 'utf8', timeout: 30000});
+    assert.equal(run.status, 0, run.stderr);
+  }
+  if (engine === 'jmeter') {
+    // A loop controller re-runs the extractor inside one iteration. It must replace its own
+    // previous values, even when the status check skips this pass, and never reject the rerun.
+    assert.ok(source.indexOf("vars.remove(previous)") >= 0 && source.indexOf("vars.remove(previous)") < source.indexOf('getAssertionResults()'));
+    assert.doesNotMatch(source, /if \(!names\.add\(key\)\)/);
   }
   assert.ok(source.length > 200);
   assert.doesNotMatch(source, /MINIPERF_RUNTIME|\/evaluate/);

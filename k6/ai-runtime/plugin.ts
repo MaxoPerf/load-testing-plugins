@@ -44,9 +44,9 @@ export function fits(value,limit){
 function protect(response,token){
   const values=new Set([token]);
   let contentType;
-  for(const source of [response,response.request]){
+  ${controls?"// A HEAD reply describes the resource a GET would return. Its type is not evidence.\n  const head=response.request.method==='HEAD' && response.body==='';\n  ":''}for(const source of [response,response.request]){
     for(const [name,value] of Object.entries(source.headers)){
-      if(source===response && name.toLowerCase()==='content-type'){
+      if(source===response && name.toLowerCase()==='content-type'${controls?' && !head':''}){
         if(contentType!==undefined)exec.test.abort('Ambiguous MiniPerf runtime evidence');
         contentType=value.split(';',1)[0].trim().toLowerCase();
         if(contentType!=='text/plain' && !/^application\/(?:[\w.-]+\+)?json$/.test(contentType))
@@ -56,6 +56,11 @@ function protect(response,token){
       for(const field of [].concat(value)){
         values.add(field);
         values.add(field.replace(/^(?:bearer|basic)\s+/i,''));
+        if(/cookie/i.test(name)){
+          // A cookie header holds name=value pairs. Only the first pair of each Set-Cookie is a value.
+          const pairs=/^set-cookie$/i.test(name)?field.split(/,(?=\s*[^;,=\s]+=)/).map(part=>part.split(';',1)[0]):field.split(';');
+          for(const pair of pairs){const eq=pair.indexOf('=');if(eq>0)values.add(pair.slice(eq+1).trim().replace(/^"|"$/g,''));}
+        }
       }
     }
     for(const cookies of Object.values(source.cookies||{}))
@@ -66,7 +71,7 @@ function protect(response,token){
       exec.test.abort('Unsafe MiniPerf runtime evidence');
   }
   inspect(response.body);
-  ${controls?"if(response.request.method==='HEAD' && response.body==='')return;\n  ":''}if((contentType||'').endsWith('json') || /^\s*[\[{"]/.test(response.body)){
+  ${controls?"if(head)return;\n  ":''}if((contentType||'').endsWith('json') || /^\s*[\[{"]/.test(response.body)){
     JSON.parse(response.body,(key,value)=>{
       inspect(key);
       if(typeof value==='string')inspect(value);
@@ -218,7 +223,6 @@ export function runControls(items,user,iteration,send,rootScope){
     const deadline=Math.min(parent,Date.now()+(node.timeoutMs??Infinity));
     const visitId=nonce();
     if(destination)saved.delete(destination);
-    frame('visit-start',{visitId,nodeId:node.id,path:node.path,user,iteration,loop},deadline);
     let observationId=null,bodyCount=0,skippedSlots=Object.keys(children),outcome='operational_failure';
     let exhausted=false;
     const body=()=>{
@@ -226,6 +230,8 @@ export function runControls(items,user,iteration,send,rootScope){
       sequence(children.steps||children.do,loop.concat(++bodyCount),deadline,scope?.fork());
     };
     try {
+      // A refused or lost visit-start still gets a failure receipt that lists every skipped slot.
+      frame('visit-start',{visitId,nodeId:node.id,path:node.path,user,iteration,loop},deadline);
       for(let attempt=1;attempt<=maxAttempts;attempt++){
         if(attempt>1)sleep(Math.min(node.intervalMs,remaining(deadline))/1000);
         remaining(deadline);

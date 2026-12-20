@@ -33,3 +33,21 @@ for (def row : [
         assert headers.allValues('X-MiniPerf-Redacted') == (redacted ? ['1'] : [])
     }
 }
+
+// A HEAD reply is bodyless and its type belongs to the resource, so it is not unsupported evidence.
+class HeadSample extends JsonSample {
+    String getResponseHeaders() { 'Content-Type: text/html' }
+    String getHTTPMethod() { 'HEAD' }
+}
+assert worker.protect(new HeadSample(), 'worker-grant', '') == [body:'', redacted:false]
+
+// Set-Cookie attributes such as Path=/ are not credentials. Only the cookie value is.
+class CookieSample extends JsonSample {
+    String getResponseHeaders() { 'Content-Type: application/json\nSet-Cookie: sid=amber-41; Path=/; HttpOnly' }
+}
+assert worker.protect(new CookieSample(), 'worker-grant', '{"url":"/orders"}') == [body:'{"url":"/orders"}', redacted:false]
+try {
+    worker.protect(new CookieSample(), 'worker-grant', '{"note":"amber-41"}')
+    assert false: 'cookie value accepted'
+} catch (IOException expected) {
+}

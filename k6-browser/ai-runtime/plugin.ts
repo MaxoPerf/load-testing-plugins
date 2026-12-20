@@ -28,7 +28,7 @@ export const options={thresholds:{miniperf_control_completed:['count==1']},scena
 const stable=value=>value===null||typeof value!=='object'?JSON.stringify(value):Array.isArray(value)?'['+value.map(stable).join(',')+']':'{'+Object.keys(value).sort().map(key=>JSON.stringify(key)+':'+stable(value[key])).join(',')+'}';
 const uuid=()=>{const bytes=new Uint8Array(crypto.randomBytes(16));bytes[6]=(bytes[6]&15)|64;bytes[8]=(bytes[8]&63)|128;const value=Array.from(bytes,v=>v.toString(16).padStart(2,'0')).join('');return value.slice(0,8)+'-'+value.slice(8,12)+'-'+value.slice(12,16)+'-'+value.slice(16,20)+'-'+value.slice(20);};
 function frame(kind,fields,deadline=Infinity){
- const remaining=deadline-Date.now();if(remaining<=0)throw Error('RUNTIME_AI_TIMEOUT');
+ const remaining=deadline-Date.now();if(remaining<=0){const late=Error('RUNTIME_AI_TIMEOUT');late.unsent=true;throw late;}
  const response=http.post(endpoint,JSON.stringify({schemaVersion:3,kind,...fields}),{headers:{'content-type':'application/json',authorization:'Bearer '+__ENV.MINIPERF_RUNTIME_TOKEN},redirects:0,timeout:Math.max(1,Math.min(20000,remaining))+'ms',tags:{name:'__miniperf_runtime',miniperf_internal:'runtime'}});
  if(response.status!==200)throw Error('Runtime host rejected '+kind);
  if(typeof response.body!=='string'||response.body.length>16384)throw Error('Invalid runtime host response');
@@ -121,7 +121,7 @@ export default async function(){
    else if(row.kind==='click')await click(row.selector,outerDeadline);
    else{
     if(row.kind==='decide')delete variables[row.node.destination];
-    checkOrigin();const visitId=uuid();frame('visit-start',{visitId,nodeId:row.node.id,path:row.node.path,user,iteration,loop},outerDeadline);
+    checkOrigin();const visitId=uuid();
     const bounded=['waitFor','while','until'].includes(row.kind);
     const deadline=Math.min(outerDeadline,Date.now()+(bounded?row.node.timeoutMs:20000));
     let observationId=null,bodyCount=0,terminal=false,staleObservationId;
@@ -142,6 +142,8 @@ export default async function(){
      return result.value;
     };
     try{
+     // A refused or lost visit-start still gets a failure receipt that lists every skipped slot.
+     frame('visit-start',{visitId,nodeId:row.node.id,path:row.node.path,user,iteration,loop},outerDeadline);
      let value;
      if(bounded){
       for(let attempt=1;attempt<=row.node.maxAttempts;attempt++){
@@ -166,7 +168,9 @@ export default async function(){
        if(Date.now()>=outerDeadline)throw Error('RUNTIME_AI_TIMEOUT');
       }
      }
-     terminal=true;frame('terminal',{visitId,observationId,outcome:'passed',bodyCount,skippedSlots},bounded?deadline:outerDeadline);terminal=true;
+     terminal=true;
+     // A passed receipt that never left this worker is replaced by a failure receipt. A lost reply is not retried.
+     try{frame('terminal',{visitId,observationId,outcome:'passed',bodyCount,skippedSlots},bounded?deadline:outerDeadline);}catch(error){if(error.unsent)terminal=false;throw error;}
      if(row.kind==='decide')variables[row.node.destination]=value;
     }catch(error){
      if(!terminal){

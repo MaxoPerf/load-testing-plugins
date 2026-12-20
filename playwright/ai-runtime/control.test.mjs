@@ -93,3 +93,38 @@ test('host capture negotiates before attaching and sends a capture reference',as
   });
   assert.deepEqual(frames.find(f=>f.kind==='observation').evidence,{kind:'capture'});
 });
+
+function walker(frame,stop=new AbortController()){
+  const source=nodeControlPlugin();
+  return new Function('journey','frame','stop','randomUUID','delay',source.slice(source.indexOf('async function runControls'))+';return runControls')(
+    async()=>({}),frame,stop,()=> 'visit',async()=>{});
+}
+const branch=[{kind:'if',node:{id:'d',path:'x',children:['then','else']},then:[],else:[],hasElse:true}];
+const driver={observe:async(_node,send,confirm)=>{const reply=await send({observationId:'o',mode:'decide'});await confirm('o',reply.value);return reply.value;}};
+
+test('a refused visit-start still reports a failure receipt with every skipped slot',async()=>{
+  const frames=[];
+  const frame=async(kind,fields)=>{frames.push({kind,...fields});if(kind==='visit-start')throw Error('Runtime host rejected visit-start');return {value:true};};
+  await assert.rejects(walker(frame)(branch,driver),/rejected visit-start/);
+  assert.deepEqual(frames.map(f=>f.kind),['visit-start','terminal']);
+  assert.equal(frames[1].outcome,'operational_failure');
+  assert.deepEqual(frames[1].skippedSlots,['then','else']);
+});
+
+test('a passed receipt that never left this worker is replaced, a lost one is not repeated',async()=>{
+  for(const unsent of [true,false]){
+    const frames=[];
+    const frame=async(kind,fields)=>{
+      frames.push({kind,...fields});
+      if(kind==='terminal'&&fields.outcome==='passed'){const error=Error('RUNTIME_AI_TIMEOUT');error.unsent=unsent;throw error;}
+      return {value:true};
+    };
+    await assert.rejects(walker(frame)(branch,driver));
+    assert.deepEqual(frames.filter(f=>f.kind==='terminal').map(f=>f.outcome),unsent?['passed','operational_failure']:['passed']);
+  }
+});
+
+test('the worker requires explicit protocol 3 before contacting the host',()=>{
+  const source=nodeControlPlugin();
+  assert.ok(source.indexOf("protocol!=='3'")>=0&&source.indexOf("protocol!=='3'")<source.indexOf("await frame('handshake'"));
+});

@@ -9,7 +9,7 @@ const origin='https://shop.example';
 const steps=[{kind:'go',url:origin+'/'},{kind:'if',node:{id:'stock',path:'steps[1]'},hasElse:true,
   then:[{kind:'click',selector:'#buy'}],else:[{kind:'click',selector:'#wait'}]}];
 
-function harness({changed=false,stale=false,mode,program=steps,replies=[false],failSelector,protocol='3',duplicateKind,lostTerminal=false,slowOrigin=false,slowTarget=false,afterClickUrl,detachedAfterClick=false,readinessFailure}={}) {
+function harness({changed=false,stale=false,mode,program=steps,replies=[false],failSelector,protocol='3',duplicateKind,lostTerminal=false,slowOrigin=false,slowTarget=false,afterClickUrl,detachedAfterClick=false,readinessFailure,refuseKind,jumpOnTerminal=false}={}) {
   const source=k6BrowserRuntimePlugin(program,origin,'function snapshot(){}',{user:2,iteration:3},mode);
   const answers=[...replies];let now=0,clicked=false,loading=false;
   const effects=[],frames=[],counts=[];
@@ -37,6 +37,7 @@ function harness({changed=false,stale=false,mode,program=steps,replies=[false],f
     assert.equal(options.tags.miniperf_internal,'runtime');
     const frame=JSON.parse(body);frames.push(frame);
     if(lostTerminal&&frame.kind==='terminal')throw Error('lost receipt');
+    if(frame.kind===refuseKind)return {status:500,body:''};
     const result=frame.kind==='observation'?{schemaVersion:3,kind:'decision',observationId:stale?'stale':frame.observationId,value:answers.shift()}:{schemaVersion:3,kind:'acknowledgement'};
     let text=JSON.stringify(result);if(frame.kind===duplicateKind)text=text.replace(/}$/,',"value":true,"val\\u0075e":false}');
     return {status:200,body:text};
@@ -44,7 +45,7 @@ function harness({changed=false,stale=false,mode,program=steps,replies=[false],f
   const js=source.replace(/^import .*;$/gm,'').replace('export const options=','const options=').replace('export default async function(){','async function run(){')+'\n({run,options})';
   const runtime=runInNewContext(js,{
     __ENV:{MINIPERF_RUNTIME_PROTOCOL:protocol,MINIPERF_RUNTIME_PORT:'3456',MINIPERF_RUNTIME_TOKEN:'token'},
-    Date:class extends Date {static now(){return now;}},setTimeout,clearTimeout,open:()=> '[]',browser:{newPage:async()=>page},http,crypto:{randomBytes},
+    Date:class extends Date {static now(){if(jumpOnTerminal&&frames.at(-1)?.kind==='acknowledgement'&&new Error().stack.includes('at frame'))now=1e6;return now;}},setTimeout,clearTimeout,open:()=> '[]',browser:{newPage:async()=>page},http,crypto:{randomBytes},
     encoding:{b64encode:value=>Buffer.from(value).toString('base64')},
     Counter:class {add(value){counts.push(value)}},sleep:()=>{},
     execution:{test:{abort(reason){throw Error(reason);}}},
@@ -204,4 +205,24 @@ test('readiness failure and deadline leave the dispatched click counted once',as
     await assert.rejects(runtime.run(),reason);
     assert.deepEqual(effects,[origin+'/','#first']);
   }
+});
+
+test('a refused visit-start still reports a failure receipt with every skipped slot',async()=>{
+  const {runtime,effects,frames}=harness({refuseKind:'visit-start'});
+  await assert.rejects(runtime.run());
+  assert.deepEqual(effects,[origin+'/']);
+  assert.deepEqual(frames.map(f=>f.kind),['handshake','visit-start','terminal']);
+  const terminal=frames.at(-1);
+  assert.equal(terminal.outcome,'operational_failure');
+  assert.equal(terminal.observationId,null);
+  assert.deepEqual(terminal.skippedSlots,['then','else']);
+});
+
+test('a passed receipt that expired before dispatch is replaced by a failure receipt',async()=>{
+  const program=[{kind:'go',url:origin+'/'},{kind:'waitFor',node:{id:'wait',path:'steps[1]',maxAttempts:1,timeoutMs:10000,intervalMs:1},steps:[]}];
+  const {runtime,frames}=harness({program,replies:[true],jumpOnTerminal:true});
+  await assert.rejects(runtime.run(),/RUNTIME_AI_TIMEOUT/);
+  const terminals=frames.filter(f=>f.kind==='terminal');
+  assert.equal(terminals.length,1);
+  assert.equal(terminals[0].outcome,'operational_failure');
 });

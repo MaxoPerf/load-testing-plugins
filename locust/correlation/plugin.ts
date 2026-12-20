@@ -132,8 +132,6 @@ def extract(response, specs, variables):
         cache = {}
         pending = {}
         for name, path in specs.items():
-            if name in variables:
-                raise ValueError()
             if isinstance(path, dict):
                 pending[name] = _selector(response, path, cache)
                 continue
@@ -149,6 +147,7 @@ def extract(response, specs, variables):
                     raise ValueError()
                 value = value[key]
             pending[name] = _value(value)
+        # A repeated producer, such as a loop body, replaces its previous capture atomically.
         variables.update(pending)
     except Exception:
         variables.clear()

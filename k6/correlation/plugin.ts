@@ -131,7 +131,6 @@ export function createCorrelation(initial) {
       const pending = new Map();
       const cache = new Map();
       for (const [name, path] of Object.entries(rules)) {
-        if (values.has(name)) throw Error();
         if (!Array.isArray(path)) {
           pending.set(name, { source, encoded: encodeURIComponent(readSelector(response, path, source, cache)) });
           continue;
@@ -150,6 +149,7 @@ export function createCorrelation(initial) {
         pending.set(name, { source, encoded: encodeURIComponent(value) });
       }
       if (!pending.size) throw Error();
+      // A repeated producer, such as a loop body, replaces its previous capture atomically.
       pending.forEach((value, name) => values.set(name, value));
     } catch {
       values.clear();
@@ -178,7 +178,7 @@ export function createCorrelation(initial) {
   // A value that runtime AI read from a response of the given origin.
   function bind(name, value, url) {
     try {
-      if (values.has(name) || !fits(value, 4096)) throw Error();
+      if (!fits(value, 4096)) throw Error();
       values.set(name, { source: origin(url), encoded: encodeURIComponent(value) });
     } catch {
       values.clear();
