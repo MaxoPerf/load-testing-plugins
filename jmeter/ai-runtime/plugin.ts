@@ -3,7 +3,6 @@
 export function jmeterRuntimePlugin(stepIds:readonly string[],timeoutMs:number,
     /** act, type and read steps. Every other step is an assertion. */
     actions:Record<string,{action:'act'|'type'|'read';save?:string}>={}, controls=false, authorize=false):string {
-  if(controls&&authorize)throw Error('Runtime requests require the JMeter v2 bridge');
   if(!Array.isArray(stepIds)||(!stepIds.length&&!controls&&!authorize)||new Set(stepIds).size!==stepIds.length||
      Array.from(stepIds).some(id=>typeof id!=='string'||!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(id)))
     throw Error('Expected distinct JMeter runtime step IDs');
@@ -178,7 +177,7 @@ Map protect(sample, String token, String body) {
     return [body:masked, redacted:true]
 }
 
-${controls ? controlScript(timeoutMs) : authorize ? authorizationScript(timeoutMs) : ''}// Do not spend a grant on a sample whose status or earlier live check failed.
+${controls ? controlScript(timeoutMs, authorize) : authorize ? authorizationScript(timeoutMs) : ''}// Do not spend a grant on a sample whose status or earlier live check failed.
 if (SampleResult.isStopThread()) return
 if (SampleResult.getAssertionResults().any { it.isFailure() || it.isError() }) {
     if (!SampleResult.isStopThread()) SampleResult.setStartNextThreadLoop(true)
@@ -338,7 +337,7 @@ function authorizationScript(timeoutMs:number) {
 
 // JSR223 samplers use the same Groovy file as any legacy assertions in the plan.
 // Ignored samplers leave prev pointing at the last measured HTTP response.
-function controlScript(timeoutMs:number) {
+function controlScript(timeoutMs:number, authorize:boolean) {
   return String.raw`if (!binding.hasVariable('AssertionResult') || Parameters == '{"op":"verify"}') {
     // The final assertion can close an active visit on a failed application sample.
     if (!binding.hasVariable('AssertionResult')) SampleResult.setIgnore()
@@ -365,6 +364,30 @@ function controlScript(timeoutMs:number) {
         if (System.getenv('MINIPERF_RUNTIME_PROTOCOL') != '3' ||
                 !(port ==~ /[1-9][0-9]{0,4}/) || port.toInteger() > 65535 ||
                 !(token ==~ /[A-Za-z0-9_-]{32,128}/)) throw new IOException()
+        ${authorize ? `if (command.op == 'authorize') {
+            vars.remove('mp_authorized')
+            long timeout = Math.min(${timeoutMs}L, remaining())
+            def frame = command.request + [scenario:ctx.threadGroup.name, vu:ctx.threadNum + 1, iteration:vars.iteration - 1]
+            byte[] nonce = new byte[16]
+            attempts.nextBytes(nonce)
+            String attempt = nonce.encodeHex().toString()
+            def request = bridgeRequest(port, '/v2/authorize', token, false)
+                .header('X-MiniPerf-Attempt', attempt).timeout(Duration.ofMillis(timeout))
+                .POST(HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(frame))).build()
+            def pending = bridge.sendAsync(request, { info -> new RuntimeVerdict(256) } as HttpResponse.BodyHandler)
+            def reply
+            try {
+                reply = pending.get(timeout, TimeUnit.MILLISECONDS)
+            } finally {
+                pending.cancel(true)
+            }
+            remaining()
+            if (reply.statusCode() != 200 || reply.headers().allValues('X-MiniPerf-Attempt') != [attempt]) throw new IOException()
+            def result = strict.readTree(StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(reply.body())).toString())
+            if (!result?.isObject() || result.size() != 1 || result.get('outcome')?.textValue() != 'authorized') throw new IOException()
+            vars.put('mp_authorized', frame.stepId)
+            return
+        }` : ''}
         send = { Map frame, boolean redacted = false ->
             boolean failing = frame.outcome == 'operational_failure'
             long timeout = failing ? 1000L : Math.min(${timeoutMs}L, remaining())

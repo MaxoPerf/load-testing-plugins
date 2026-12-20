@@ -187,3 +187,11 @@ and returns its consumed response. For polling it runs the declared
 `node["refresh"]` request under the control ID. Keep redirects disabled.
 Refreshes count as application samples. The worker uses a separate
 connection for `/v3/control`.
+
+## Pre-request authorization and compiled control
+
+For hosted runtime request steps, the generated worker calls `authorize(step, vu, iteration, scenario)` before the reviewed request. Use protocol 2 for standalone plans, or protocol 3 for a reviewed control plan; preserve the generated step fields. The separate bridge connection adds no Locust HTTP sample. Failure stops the test before the request.
+
+The host authorizes each selected request occurrence before sending it; skipped branches issue no authorization or application request. Runtime requests require an explicitly authorized local provider and budget, and cannot be exported to a portable or standalone file.
+
+The [runtime specification](../../specs/ai-runtime.md#authorize-a-request-before-sending-it) defines the one-use grant, exact reply and failure rules, and the restrictions on retries and other request features. Compiled control predicates evaluate fresh evidence without a provider call; mixed plans still require a provider and budget for live decisions. Control acknowledgements and terminal receipts remain mandatory. Never retry a dropped bridge response.

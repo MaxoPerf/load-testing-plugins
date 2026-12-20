@@ -30,8 +30,8 @@ accept only the endpoints listed for that protocol.
 | `MINIPERF_RUNTIME_PROTOCOL` | Request | Attempt header |
 | --- | --- | --- |
 | Unset or exactly `1` | `POST /evaluate` | None. Existing hosts and workers keep their original contract. |
-| Exactly `2` | `POST /v2/evaluate` | Required on the request and echoed once on a successful HTTP response. |
-| Exactly `3` | `POST /v3/control` for decisions and `POST /v2/evaluate` for reviewed assertions | Version 2 attempt header and echo rules apply to assertions; occurrence tracking follows the reviewed traversal. Decision frames carry visit and observation IDs. |
+| Exactly `2` | `POST /v2/evaluate` for assertions; `POST /v2/authorize` for reviewed pre-request authorization | Required on the request and echoed once on a successful HTTP response. |
+| Exactly `3` | `POST /v3/control` for decisions, `POST /v2/evaluate` for reviewed assertions, and `POST /v2/authorize` for reviewed requests | Version 2 attempt header and echo rules apply to assertions; occurrence tracking follows the reviewed traversal. Decision frames carry visit and observation IDs. |
 
 An empty string or any other value is invalid. Fail the check without
 dispatching an evaluation. Never probe another endpoint, retry with a
@@ -102,6 +102,63 @@ provider prompts, verdict bodies, logs, metrics or diagnostics. Discard
 the host’s set of used attempts when the grant ends.
 
 
+## Authorize a request before sending it
+
+A reviewed runtime request requires a host with explicit local provider authorization.
+A standalone request uses protocol 2. A request in a reviewed control plan uses
+protocol 3 for control frames and the same `/v2/authorize` exchange for each
+selected request occurrence, in the approved traversal order. Before sending the application request, the worker
+posts to `/v2/authorize` using the bearer token and JSON content type. The
+instruction stays on the host. A fresh cryptographically random 16-byte
+attempt, encoded as 32 lowercase hexadecimal characters, goes in the single
+`X-MiniPerf-Attempt` header. The body contains exactly these fields:
+
+```json
+{"stepId":"order","scenario":"checkout","vu":1,"iteration":0,"method":"GET","url":"https://example.com/orders/42","status":200,"followRedirects":false}
+```
+
+The host binds the instruction and grant to the reviewed step, scenario,
+user, iteration, method, URL, expected numeric status and disabled redirects.
+It reserves the attempt before invoking the provider. Protocol 2 also reserves
+the identity; protocol 3 validates the next reviewed occurrence, allowing a
+fresh attempt for a later occurrence in a loop. A provider
+receives the reviewed instruction and request metadata and must return the
+matching typed request decision; it cannot substitute a different destination
+or method. The provider interface is `decideRequest(instruction, observation, signal)`:
+the observation has `schemaVersion: 2`, an `observationId`, `mode: "request"`
+and `request` containing `method`, `url`, `status` and `followRedirects: false`.
+Its reply must contain exactly `schemaVersion: 2`, the same `observationId`,
+`kind: "request"`, and the same four request fields. Only HTTP 200, exactly one
+matching attempt echo and the single-field
+JSON object `{"outcome":"authorized"}` allow the worker to send that one
+reviewed application request. The authorization is not reusable. Unknown or
+replayed identities, denial, malformed or mismatched replies, missing or repeated
+echoes, redirects, timeouts and transport errors stop execution before that
+request. A dropped response is uncertain and is not retried; neither the
+bridge exchange nor the application request is replayed to recover it.
+
+Runtime request plans can include reviewed control branches. The host authorizes
+only the selected occurrence; skipped branches send no authorization or application
+request. Plans containing runtime requests cannot also contain conditional requests,
+retries, uploads or cleanup. They require an unpartitioned local run with an
+explicitly authorized provider and budget, and are unavailable in free or managed
+execution and portable or file export. The native host limits runtime timeouts to
+20 seconds, request headers to 4096 bytes and HTTP control request bodies to
+256 KiB. Concurrency, queue and reviewed decision budgets also bound the run. The application request itself must not follow
+redirects. Authorization is a separate live decision and consumes its budget;
+its metadata and credentials must not appear in application traffic or logs.
+
+## Compiled control decisions
+
+A reviewed deterministic predicate can evaluate fresh evidence locally without
+provider credentials or a provider call for that node. The host binds the
+predicate to the reviewed path and evaluates the current observation, rather
+than storing a fixed answer. Incomplete or invalid evidence fails closed. A
+mixed plan still needs a provider and budget for its live nodes; compiled nodes
+consume no live decision calls. Control handshake, acknowledgement, terminal
+receipt and traversal checks still apply. A missing acknowledgement or terminal
+receipt is a failure, and a lost response must not trigger an automatic retry.
+
 ## Run a version 3 decision
 
 Generate a control-aware plugin and a script for the same reviewed plan.
@@ -133,7 +190,7 @@ unrecognized reply, or missed deadline. Never guess a branch.
    {"schemaVersion":3,"kind":"observation","visitId":"v1","observationId":"o1","attempt":1,"evidence":{"status":202,"body":"Awaiting review"}}
    ```
 
-   The host masks the evidence and evaluates the question. It must
+   The host evaluates the reviewed predicate locally or masks the evidence and evaluates the live question. It must
    return a boolean or an exact label declared by the author.
 
    ```json

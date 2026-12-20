@@ -157,3 +157,11 @@ With Bash and Docker, run these commands from the repository root.
 scripts/test.sh jmeter/ai-runtime
 jmeter/ai-runtime/build.sh ./dist
 ```
+
+## Pre-request authorization and compiled control
+
+For hosted runtime request steps, the generated JMX uses a JSR223 authorization sampler before the reviewed HTTP sampler. Use protocol 2 for standalone plans, or protocol 3 for a reviewed control plan; keep the generated request fields and ordering together. The authorization sampler is ignored in the JTL; failure stops the thread before the request. Inspect the JTL and log as well as the process exit status.
+
+The host authorizes each selected request occurrence before sending it; skipped branches issue no authorization or application request. Runtime requests require an explicitly authorized local provider and budget, and cannot be exported to a portable or standalone file.
+
+The [runtime specification](../../specs/ai-runtime.md#authorize-a-request-before-sending-it) defines the one-use grant, exact reply and failure rules, and the restrictions on retries and other request features. Compiled control predicates evaluate fresh evidence without a provider call; mixed plans still require a provider and budget for live decisions. Control acknowledgements and terminal receipts remain mandatory. Never retry a dropped bridge response.

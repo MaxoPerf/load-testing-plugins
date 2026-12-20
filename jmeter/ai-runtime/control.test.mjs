@@ -33,5 +33,8 @@ test('request authorization opts into v2 independently of response assertions', 
   assert.match(authorize, /\/v2\/authorize/);
   assert.doesNotMatch(authorize, /\/v3\/control/);
   assert.doesNotMatch(jmeterRuntimePlugin(['stock'], 5000), /\/v2\/authorize/);
-  assert.throws(() => jmeterRuntimePlugin([], 5000, {}, true, true));
+  const combined = jmeterRuntimePlugin([], 5000, {}, true, true);
+  assert.match(combined, /\/v2\/authorize/);
+  assert.match(combined, /\/v3\/control/);
+  assert.match(combined, /Math.min\(5000L, remaining\(\)\)/);
 });

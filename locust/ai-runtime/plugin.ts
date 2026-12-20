@@ -1,6 +1,6 @@
 /** A standalone Locust module. Import it before the worker's init event. */
 export function locustRuntimePlugin(stepIds:readonly string[],timeoutMs:number,controls=false,requestIds:readonly string[]=[]):string {
-  if(typeof controls!=='boolean'||!Array.isArray(stepIds)||!Array.isArray(requestIds)||controls&&requestIds.length)
+  if(typeof controls!=='boolean'||!Array.isArray(stepIds)||!Array.isArray(requestIds))
     throw Error('Invalid Locust runtime options');
   const ids=[...stepIds,...requestIds];
   const grants=requestIds.length>0;

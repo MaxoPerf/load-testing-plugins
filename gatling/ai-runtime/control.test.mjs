@@ -14,7 +14,7 @@ test('control-only plans negotiate version 3 and legacy simulations stay unchang
   assert.throws(()=>generate([],0,{},true));
 });
 
-test('request-only and mixed plans require explicit protocol v2 authorization',()=>{
+test('request plans require authorization and combined plans negotiate control protocol',()=>{
   for(const checks of [[],['receipt']]){
     const source=generate(checks,10000,{},false,true);
     assert.match(source,/\/v2\/authorize/);
@@ -22,5 +22,8 @@ test('request-only and mixed plans require explicit protocol v2 authorization',(
     assert.doesNotMatch(source,/\/v3\/control/);
   }
   assert.doesNotMatch(generate(['receipt'],10000),/\/v2\/authorize/);
-  assert.throws(()=>generate([],10000,{},true,true));
+  const combined=generate([],10000,{},true,true);
+  assert.match(combined,/require\("3".equals\(version\)\)/);
+  assert.match(combined,/\/v2\/authorize/);
+  assert.match(combined,/\/v3\/control/);
 });

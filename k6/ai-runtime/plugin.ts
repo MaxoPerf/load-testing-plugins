@@ -1,6 +1,6 @@
 /** A standalone k6 module. The launcher supplies bridge credentials only to the worker. */
 export function k6RuntimePlugin(stepIds:readonly string[],timeoutMs:number,controls=false,requestIds:readonly string[]=[]):string {
-  if(typeof controls!=='boolean'||!Array.isArray(stepIds)||!Array.isArray(requestIds)||controls&&requestIds.length)
+  if(typeof controls!=='boolean'||!Array.isArray(stepIds)||!Array.isArray(requestIds))
     throw Error('Invalid k6 runtime options');
   const ids=[...stepIds,...requestIds];
   const grants=requestIds.length>0;

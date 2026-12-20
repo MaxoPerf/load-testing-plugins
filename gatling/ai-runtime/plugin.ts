@@ -2,7 +2,6 @@
 export function gatlingRuntimePlugin(stepIds:readonly string[],timeoutMs:number,
     /** act, type and read steps. Every other step is an assertion. Reads need MiniPerfCorrelation. */
     actions:Record<string,{action:'act'|'type'|'read';save?:string}>={},controls=false,requests=false):string {
-  if(controls&&requests)throw Error('Gatling request authorization requires protocol 2');
   if(!Array.isArray(stepIds)||(!stepIds.length&&controls!==true&&requests!==true)||new Set(stepIds).size!==stepIds.length||
      Array.from(stepIds).some(id=>typeof id!=='string'||!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(id)))
     throw Error('Expected distinct Gatling runtime step IDs');
@@ -310,7 +309,7 @@ public final class MiniPerfRuntime {
         .exec(${controls?'timed(captured)':'captured'}).exec(bridge)
         .exec(crashLoadGeneratorIf(s -> s.getString(KEY), s -> !"".equals(s.getString(KEY))))
         .exec(s -> s.remove(KEY));
-  }${controls?controlSource:requests?requestSource:''}
+  }${controls?controlSource:''}${requests?requestSource:''}
 }
 `;
 }

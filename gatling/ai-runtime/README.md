@@ -94,3 +94,11 @@ var orders = scenario("Orders").exec(MiniPerfRuntime.handshake())
 ```
 
 A successful false decision sends only the order and review requests. The host acknowledges the observation before Gatling issues the review request. The terminal records the skipped `then` arm. Each session needs a unique positive user number. The plugin converts the zero-based iteration counter to a one-based control coordinate. For multiple users, assign each its own number before the repeat. A malformed decision, a missing acknowledgement or a failed terminal stops the simulation. Keep the port and token in the process environment and use only approved public response data.
+
+## Pre-request authorization and compiled control
+
+For hosted runtime request steps, the generated simulation places `MiniPerfRuntime.authorize(step, method, url, status)` before the reviewed HTTP action. Use protocol 2 for standalone plans, or protocol 3 for a reviewed control plan; preserve the generated parameters and ordering. The separate bridge action is not an application request in Gatling statistics. Failure stops execution before the request.
+
+The host authorizes each selected request occurrence before sending it; skipped branches issue no authorization or application request. Runtime requests require an explicitly authorized local provider and budget, and cannot be exported to a portable or standalone file.
+
+The [runtime specification](../../specs/ai-runtime.md#authorize-a-request-before-sending-it) defines the one-use grant, exact reply and failure rules, and the restrictions on retries and other request features. Compiled control predicates evaluate fresh evidence without a provider call; mixed plans still require a provider and budget for live decisions. Control acknowledgements and terminal receipts remain mandatory. Never retry a dropped bridge response.
