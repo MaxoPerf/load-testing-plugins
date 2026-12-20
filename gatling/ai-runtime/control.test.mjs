@@ -42,3 +42,17 @@ test('a visit is open before its start frame so a refused start gets a failure r
   assert.ok(source.indexOf('row.stack.addLast(v);')<source.indexOf('"kind","visit-start"'));
   assert.doesNotMatch(source,/thenAccept\(ack -> row\.stack\.addLast\(v\)\)/);
 });
+
+test('refresh and loop-body requests carry the remaining visit deadline and a drain stops them',()=>{
+  const source=generate([],10000,{},true);
+  assert.match(source,/guard\(\)\.exec\(timed\(capture\(request\)\)\)\.exec\(observe\(""\)\)/);
+  assert.match(source,/request\.requestTimeout\(Duration\.ofMillis\(remaining\)\)/);
+  assert.match(source,/STOP\.exists\(\) \|\| remaining <= 0\) \{\s*next\.\$bang\(s\.markAsFailed\(\)/);
+  assert.match(source,/Long\.MAX_VALUE : deadline-now\(\)|deadline == Long\.MAX_VALUE \? Long\.MAX_VALUE : deadline - now\(\)/);
+});
+
+test('an aborted visit reports the authored skipped slots, not an empty list',()=>{
+  const source=generate([],10000,{},true);
+  assert.match(source,/skippedSlots\(v,v\.kind,v\.slots\)/);
+  assert.match(source,/if \(!slots\.isEmpty\(\) && v\.bodies == 0\) skipped\.addAll/);
+});
