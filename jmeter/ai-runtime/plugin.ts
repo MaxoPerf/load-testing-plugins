@@ -2,8 +2,9 @@
  * The launcher supplies bridge credentials only in the worker environment. */
 export function jmeterRuntimePlugin(stepIds:readonly string[],timeoutMs:number,
     /** act, type and read steps. Every other step is an assertion. */
-    actions:Record<string,{action:'act'|'type'|'read';save?:string}>={}, controls=false):string {
-  if(!Array.isArray(stepIds)||(!stepIds.length&&!controls)||new Set(stepIds).size!==stepIds.length||
+    actions:Record<string,{action:'act'|'type'|'read';save?:string}>={}, controls=false, authorize=false):string {
+  if(controls&&authorize)throw Error('Runtime requests require the JMeter v2 bridge');
+  if(!Array.isArray(stepIds)||(!stepIds.length&&!controls&&!authorize)||new Set(stepIds).size!==stepIds.length||
      Array.from(stepIds).some(id=>typeof id!=='string'||!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(id)))
     throw Error('Expected distinct JMeter runtime step IDs');
   if(!Number.isInteger(timeoutMs)||timeoutMs<1||timeoutMs>120000)
@@ -177,7 +178,7 @@ Map protect(sample, String token, String body) {
     return [body:masked, redacted:true]
 }
 
-${controls ? controlScript(timeoutMs) : ''}// Do not spend a grant on a sample whose status or earlier live check failed.
+${controls ? controlScript(timeoutMs) : authorize ? authorizationScript(timeoutMs) : ''}// Do not spend a grant on a sample whose status or earlier live check failed.
 if (SampleResult.isStopThread()) return
 if (SampleResult.getAssertionResults().any { it.isFailure() || it.isError() }) {
     if (!SampleResult.isStopThread()) SampleResult.setStartNextThreadLoop(true)
@@ -285,6 +286,53 @@ try {
         else SampleResult.setStopThread(true)
     }
 }
+`;
+}
+
+// An ignored sampler runs just before the measured request. Only an authenticated
+// reply can set the one-use, thread-local permission consumed by its IfController.
+function authorizationScript(timeoutMs:number) {
+  return String.raw`if (!binding.hasVariable('AssertionResult')) {
+    SampleResult.setIgnore()
+    vars.remove('mp_authorized')
+    try {
+        requirePrivateTransport()
+        String port = System.getenv('MINIPERF_RUNTIME_PORT')
+        String token = System.getenv('MINIPERF_RUNTIME_TOKEN')
+        if (System.getenv('MINIPERF_RUNTIME_PROTOCOL') != '2' ||
+                !(port ==~ /[1-9][0-9]{0,4}/) || port.toInteger() > 65535 ||
+                !(token ==~ /[A-Za-z0-9_-]{32,128}/)) throw new IOException()
+        def command = json.readValue(Parameters, Map)
+        if (command.op != 'authorize') throw new IOException()
+        def frame = command.request + [scenario:ctx.threadGroup.name, vu:ctx.threadNum + 1, iteration:vars.iteration - 1]
+        byte[] nonce = new byte[16]
+        attempts.nextBytes(nonce)
+        String attempt = nonce.encodeHex().toString()
+        def request = bridgeRequest(port, '/v2/authorize', token, false)
+            .header('X-MiniPerf-Attempt', attempt).timeout(Duration.ofMillis(${timeoutMs}))
+            .POST(HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(frame))).build()
+        def pending = bridge.sendAsync(request, { info -> new RuntimeVerdict(256) } as HttpResponse.BodyHandler)
+        def reply
+        try {
+            reply = pending.get(${timeoutMs}, TimeUnit.MILLISECONDS)
+        } finally {
+            pending.cancel(true)
+        }
+        if (reply.statusCode() != 200 || reply.headers().allValues('X-MiniPerf-Attempt') != [attempt])
+            throw new IOException()
+        def result = strict.readTree(StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(reply.body())).toString())
+        if (!result?.isObject() || result.size() != 1 || result.get('outcome')?.textValue() != 'authorized')
+            throw new IOException()
+        vars.put('mp_authorized', frame.stepId)
+    } catch (Exception error) {
+        if (error instanceof InterruptedException) Thread.currentThread().interrupt()
+        log.error('MiniPerf request authorization failed. Check the bridge and grant.')
+        SampleResult.setSuccessful(false)
+        SampleResult.setStopThread(true)
+    }
+    return
+}
+
 `;
 }
 

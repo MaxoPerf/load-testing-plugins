@@ -1,10 +1,32 @@
 /** A standalone Locust module. Import it before the worker's init event. */
-export function locustRuntimePlugin(stepIds:readonly string[],timeoutMs:number,controls=false):string {
-  if(typeof controls!=='boolean'||!Array.isArray(stepIds)||(!stepIds.length&&!controls)||new Set(stepIds).size!==stepIds.length||
-     Array.from(stepIds).some(id=>typeof id!=='string'||!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(id)))
+export function locustRuntimePlugin(stepIds:readonly string[],timeoutMs:number,controls=false,requestIds:readonly string[]=[]):string {
+  if(typeof controls!=='boolean'||!Array.isArray(stepIds)||!Array.isArray(requestIds)||controls&&requestIds.length)
+    throw Error('Invalid Locust runtime options');
+  const ids=[...stepIds,...requestIds];
+  const grants=requestIds.length>0;
+  if((!ids.length&&!controls)||new Set(ids).size!==ids.length||
+     ids.some(id=>typeof id!=='string'||!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(id)))
     throw Error('Expected distinct Locust runtime step IDs');
   if(!Number.isInteger(timeoutMs)||timeoutMs<1||timeoutMs>120000)
     throw Error('Invalid Locust runtime timeout');
+  const evidence=String.raw`    status = response.status_code
+    # Never read an unconsumed stream or include its download in evaluator time.
+    cached = '_cached_content' if isinstance(response, FastResponse) else '_content'
+    raw = getattr(response, cached, None)
+    if not 100 <= status <= 599 or not isinstance(raw, bytes) or len(raw) > 32768:
+        raise ValueError()
+    body = raw.decode('utf-8')
+    _protect(response, body, token)
+    payload = json.dumps(dict(stepId=step_id, vu=vu, iteration=iteration, scenario=scenario,
+                              status=status, body=body), ensure_ascii=False, separators=(',', ':')).encode()`;
+  const payload=grants?`    if request is not None:
+        if protocol != '2':
+            raise ValueError()
+        payload = json.dumps(dict(stepId=step_id, vu=vu, iteration=iteration, scenario=scenario,
+                                  method=request['method'], url=request['url'], status=request['status'],
+                                  followRedirects=False), ensure_ascii=False, separators=(',', ':')).encode()
+    else:
+${evidence.replace(/^/gm,'    ')}`:evidence;
   return String.raw`import json
 import os
 import re
@@ -19,7 +41,8 @@ from locust.clients import ResponseContextManager
 from locust.contrib.fasthttp import FastResponse
 from locust.exception import RescheduleTask, StopTest, StopUser
 
-_STEPS = frozenset(${JSON.stringify(stepIds)})
+_STEPS = frozenset(${JSON.stringify(stepIds)})${grants?`
+_REQUESTS = frozenset(${JSON.stringify(requestIds)})`:''}
 _TIMEOUT = ${timeoutMs} / 1000
 _PRIVATE = re.compile(r'password|passwd|passcode|secret|token|authorization|cookie|credential|api[-_ ]?key|private[-_ ]?key|access[-_ ]?key|session|signature|email|phone|(?:^|[-_ ])(?:auth|pwd|key|csrf|xsrf|jwt)(?:$|[-_ ])', re.I)
 _environment = None
@@ -95,35 +118,26 @@ def _protect(response, body, token):
         inspect(json.loads(body, parse_constant=invalid_constant))
 
 
-def _verdict(step_id, response, vu, iteration, scenario, action):
+def _verdict(step_id, response, vu, iteration, scenario, action${grants?", request=None":""}):
     port = os.environ.get('MINIPERF_RUNTIME_PORT', '')
     token = os.environ.get('MINIPERF_RUNTIME_TOKEN', '')
     protocol = os.environ.get('MINIPERF_RUNTIME_PROTOCOL', '1')
     ${controls?"if protocol == '3':\n        protocol = '2'\n    ":''}if protocol not in ('1', '2'):
         raise ValueError()
-    if (step_id not in _STEPS or not re.fullmatch(r'[1-9][0-9]{0,4}', port) or int(port) > 65535
+    if (step_id not in ${grants?'(_REQUESTS if request is not None else _STEPS)':'_STEPS'} or not re.fullmatch(r'[1-9][0-9]{0,4}', port) or int(port) > 65535
             or not re.fullmatch(r'[A-Za-z0-9_-]{32,128}', token)
             or type(vu) is not int or not 1 <= vu <= 9007199254740991
             or type(iteration) is not int or not 0 <= iteration <= 9007199254740991
             or not re.fullmatch(r'[^\x00-\x1f\x7f]{1,128}', scenario) or len(scenario.encode('utf-16-le')) > 256):
         raise ValueError()
-    status = response.status_code
-    # Never read an unconsumed stream or include its download in evaluator time.
-    cached = '_cached_content' if isinstance(response, FastResponse) else '_content'
-    raw = getattr(response, cached, None)
-    if not 100 <= status <= 599 or not isinstance(raw, bytes) or len(raw) > 32768:
-        raise ValueError()
-    body = raw.decode('utf-8')
-    _protect(response, body, token)
-    payload = json.dumps(dict(stepId=step_id, vu=vu, iteration=iteration, scenario=scenario,
-                              status=status, body=body), ensure_ascii=False, separators=(',', ':')).encode()
+${payload}
     if len(payload) > 131072:
         raise ValueError()
 
     headers = {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token}
     path = '/evaluate'
     if protocol == '2':
-        path = '/v2/evaluate'
+        path = ${grants?"'/v2/authorize' if request is not None else ":''}'/v2/evaluate'
         headers['X-MiniPerf-Attempt'] = secrets.token_hex(16)
 
     # A separate, single-use connection bypasses Locust metrics, cookies and proxies.
@@ -142,7 +156,11 @@ def _verdict(step_id, response, vu, iteration, scenario, action):
             data = reply.read(limit + 1)
             if len(data) > limit or reply.length not in (0, None):
                 raise ValueError()
-            if data == b'{"outcome":"stop"}':
+            ${grants?`if request is not None:
+                if data != b'{"outcome":"authorized"}':
+                    raise ValueError()
+                return True
+            `:''}if data == b'{"outcome":"stop"}':
                 return _STOP
             if action:
                 # act, type and read accept only their own kind of answer.
@@ -183,8 +201,20 @@ def evaluate(step_id, response, vu, iteration, scenario, action=None):
         response.failure('MiniPerf runtime assertion failed')
         raise RescheduleTask()
     return result
-`+(controls?controlSource:'');
+`+(grants?authorizationSource:'')+(controls?controlSource:'');
 }
+
+const authorizationSource=String.raw`
+
+def authorize(step, vu, iteration, scenario):
+    try:
+        _verdict(step['id'], None, vu, iteration, scenario, None, request=step)
+    except Exception:
+        if _environment is not None:
+            _environment.process_exit_code = 1
+            gevent.spawn(_environment.runner.quit)
+        raise StopTest('MiniPerf request authorization failed') from None
+`;
 
 const controlSource=String.raw`
 

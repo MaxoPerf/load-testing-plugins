@@ -13,3 +13,14 @@ test('control-only plans negotiate version 3 and legacy simulations stay unchang
   assert.throws(()=>generate(['bad id'],10000,{},true));
   assert.throws(()=>generate([],0,{},true));
 });
+
+test('request-only and mixed plans require explicit protocol v2 authorization',()=>{
+  for(const checks of [[],['receipt']]){
+    const source=generate(checks,10000,{},false,true);
+    assert.match(source,/\/v2\/authorize/);
+    assert.match(source,/require\("2".equals\(version\)\)/);
+    assert.doesNotMatch(source,/\/v3\/control/);
+  }
+  assert.doesNotMatch(generate(['receipt'],10000),/\/v2\/authorize/);
+  assert.throws(()=>generate([],10000,{},true,true));
+});

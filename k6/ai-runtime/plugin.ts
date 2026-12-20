@@ -1,17 +1,35 @@
 /** A standalone k6 module. The launcher supplies bridge credentials only to the worker. */
-export function k6RuntimePlugin(stepIds:readonly string[],timeoutMs:number,controls=false):string {
-  if(typeof controls!=='boolean'||!Array.isArray(stepIds)||(!stepIds.length&&!controls)||new Set(stepIds).size!==stepIds.length||
-     Array.from(stepIds).some(id=>typeof id!=='string'||!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(id)))
+export function k6RuntimePlugin(stepIds:readonly string[],timeoutMs:number,controls=false,requestIds:readonly string[]=[]):string {
+  if(typeof controls!=='boolean'||!Array.isArray(stepIds)||!Array.isArray(requestIds)||controls&&requestIds.length)
+    throw Error('Invalid k6 runtime options');
+  const ids=[...stepIds,...requestIds];
+  const grants=requestIds.length>0;
+  if((!ids.length&&!controls)||new Set(ids).size!==ids.length||
+     ids.some(id=>typeof id!=='string'||!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(id)))
     throw Error('Expected distinct k6 runtime step IDs');
   if(!Number.isInteger(timeoutMs)||timeoutMs<1||timeoutMs>120000)
     throw Error('Invalid k6 runtime timeout');
+  const evidence=`  const {status,body}=response;
+  if(!Number.isInteger(status)||status<100||status>599||!fits(body,32768))
+    exec.test.abort('Invalid or oversized MiniPerf runtime response evidence');
+  protect(response,token);
+  ${grants?'':'const '}payload=JSON.stringify({stepId,vu:exec.vu.idInTest,iteration,scenario,status,body});`;
+  const payload=grants?`  let payload;
+  if(request){
+    if(protocol!=='2')exec.test.abort('Expected MiniPerf runtime protocol 2');
+    const {method,url,status}=request;
+    payload=JSON.stringify({stepId,vu:exec.vu.idInTest,iteration,scenario,method,url,status,followRedirects:false});
+  }else{
+${evidence.replace(/^/gm,'  ')}
+  }`:evidence;
   return String.raw`import http from 'k6/http';
 import exec from 'k6/execution';
 import encoding from 'k6/encoding';
 import crypto from 'k6/crypto';
 import {check,fail${controls?',sleep':''}} from 'k6';
 
-const steps=new Set(${JSON.stringify(stepIds)});
+const steps=new Set(${JSON.stringify(stepIds)});${grants?`
+const requests=new Set(${JSON.stringify(requestIds)});`:''}
 const metric='checks{miniperf_internal:runtime}';
 export const runtimeThresholds={[metric]:['rate==1']};
 
@@ -57,25 +75,21 @@ function protect(response,token){
   }
 }
 
-function verdict(stepId,response,iteration,scenario,action,deadline=Infinity){
+function verdict(stepId,response,iteration,scenario,action,deadline=Infinity${grants?",request":""}){
   const port=__ENV.MINIPERF_RUNTIME_PORT, token=__ENV.MINIPERF_RUNTIME_TOKEN;
   const protocol=${controls?"__ENV.MINIPERF_RUNTIME_PROTOCOL==='3'?'2':":''}__ENV.MINIPERF_RUNTIME_PROTOCOL;
   if(protocol!==undefined && protocol!=='1' && protocol!=='2')
     exec.test.abort('Unsupported MiniPerf runtime protocol');
   const options=exec.test.options;
-  if(!steps.has(stepId) || !/^[1-9][0-9]{0,4}$/.test(port) || Number(port)>65535 ||
+  if(!${grants?'(request?requests:steps)':'steps'}.has(stepId) || !/^[1-9][0-9]{0,4}$/.test(port) || Number(port)>65535 ||
      !/^[A-Za-z0-9_-]{32,128}$/.test(token) || options.httpDebug || options.hosts ||
      !options.thresholds || !options.thresholds[metric] || !options.thresholds[metric].includes('rate==1'))
     exec.test.abort('Invalid MiniPerf runtime configuration');
-  const {status,body}=response;
-  if(!Number.isInteger(status)||status<100||status>599||!fits(body,32768))
-    exec.test.abort('Invalid or oversized MiniPerf runtime response evidence');
-  protect(response,token);
-  const payload=JSON.stringify({stepId,vu:exec.vu.idInTest,iteration,scenario,status,body});
+${payload}
   if(!fits(payload,131072))exec.test.abort('Oversized MiniPerf runtime request');
 
   const headers={'Content-Type':'application/json',Authorization:'Bearer '+token};
-  const path=protocol==='2'?'/v2/evaluate':'/evaluate';
+  const path=${grants?"request?'/v2/authorize':":''}protocol==='2'?'/v2/evaluate':'/evaluate';
   let attempt;
   if(protocol==='2'){
     const bytes=new Uint8Array(crypto.randomBytes(16));
@@ -99,7 +113,12 @@ function verdict(stepId,response,iteration,scenario,action,deadline=Infinity){
     if(echoes.length!==1 || reply.headers[echoes[0]]!==attempt)
       exec.test.abort('Invalid MiniPerf runtime acknowledgement');
   }
-  if(action){
+  ${grants?String.raw`if(request){
+    if(reply.body!=='{"outcome":"authorized"}')
+      exec.test.abort('Invalid MiniPerf request authorization');
+    return true;
+  }
+  `:''}if(action){
     // act, type and read accept only their own kind of answer.
     const answer=JSON.parse(reply.body);
     const expected=action==='read'?['outcome','value']:['outcome','method','url'];
@@ -123,8 +142,19 @@ export function evaluate(stepId,response,iteration=exec.scenario.iterationInTest
     fail('MiniPerf runtime assertion failed');
   return result;
 }
-`+(controls?controlSource(timeoutMs):'');
+`+(grants?authorizationSource:'')+(controls?controlSource(timeoutMs):'');
 }
+
+const authorizationSource=String.raw`
+export function authorize(step,iteration,scenario){
+  try {
+    verdict(step.id,null,iteration,scenario,undefined,Infinity,step);
+    check(true,{['MiniPerf runtime '+step.id]:v=>v},{miniperf_internal:'runtime'});
+  } catch {
+    exec.test.abort('MiniPerf request authorization failed');
+  }
+}
+`;
 
 function controlSource(timeoutMs:number){
   return String.raw`

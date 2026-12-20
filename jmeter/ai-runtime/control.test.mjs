@@ -27,3 +27,11 @@ test('saved decisions retain boolean and label types for repeated reads',()=>{
   assert.ok(worker.includes('value instanceof Boolean'));
   assert.ok(worker.includes('value == command.equals'));
 });
+
+test('request authorization opts into v2 independently of response assertions', () => {
+  const authorize = jmeterRuntimePlugin([], 5000, {}, false, true);
+  assert.match(authorize, /\/v2\/authorize/);
+  assert.doesNotMatch(authorize, /\/v3\/control/);
+  assert.doesNotMatch(jmeterRuntimePlugin(['stock'], 5000), /\/v2\/authorize/);
+  assert.throws(() => jmeterRuntimePlugin([], 5000, {}, true, true));
+});

@@ -25,7 +25,7 @@ fast=types.ModuleType('locust.contrib.fasthttp'); fast.FastResponse=type('FastRe
 exc=types.ModuleType('locust.exception')
 for n in ('RescheduleTask','StopTest','StopUser'): setattr(exc,n,type(n,(Exception,),{}))
 sys.modules['locust.exception']=exc
-ns={}; exec(sys.stdin.read(),ns)
+ns={}; exec(${JSON.stringify(source)},ns)
 class Headers:
  def getlist(self, name): return ['session=example1; Expires=Wed, 21 Oct 2030 07:28:00 GMT', 'lang=en']
 response=types.SimpleNamespace(headers={'Set-Cookie':'session=example1, lang=en'},raw=types.SimpleNamespace(headers=Headers()),request=types.SimpleNamespace(headers={}))
@@ -85,5 +85,65 @@ for kind in ('waitFor','until'):
   assert terminal['bodyCount']==(1 if kind=='until' else 0)
 
 `;
-const result=spawnSync('python3',['-c',python],{input:source,encoding:'utf8'});
-assert.equal(result.status,0,result.stderr);
+assert.doesNotMatch(locustRuntimePlugin(['check'],1000),/\/v2\/authorize/);
+assert.throws(()=>locustRuntimePlugin(['check'],1000,false,['check']));
+assert.throws(()=>locustRuntimePlugin([],1000,false,['bad name']));
+const grantSource=locustRuntimePlugin([],1000,false,['order']);
+const grantChecks=String.raw`
+import re, json
+from email.message import Message
+ns={}; exec(${JSON.stringify(grantSource)},ns)
+os.environ.update(MINIPERF_RUNTIME_PORT='3456',MINIPERF_RUNTIME_TOKEN='x'*43,MINIPERF_RUNTIME_PROTOCOL='2')
+gevent.Timeout=Timer
+attempts=[]
+step=dict(id='order',method='GET',url='https://example.test/orders',status=200)
+approval=b'{"outcome":"authorized"}'
+body,status,stale=approval,200,False
+class Connection:
+ def __init__(self,host,port,timeout):
+  assert (host,port,timeout)==('127.0.0.1',3456,1)
+ def request(self,method,path,payload,headers):
+  assert method=='POST' and path=='/v2/authorize'
+  assert headers['Authorization']=='Bearer '+'x'*43 and headers['Content-Type']=='application/json'
+  assert json.loads(payload)==dict(stepId='order',scenario='shop',vu=2,iteration=0,method='GET',
+                                   url=step['url'],status=200,followRedirects=False)
+  attempt=headers['X-MiniPerf-Attempt']
+  assert re.fullmatch('[a-f0-9]{32}',attempt)
+  attempts.append(attempt)
+ def getresponse(self):
+  self.headers=Message()
+  self.headers['X-MiniPerf-Attempt']=attempts[0] if stale else attempts[-1]
+  self.status=status
+  return self
+ def __enter__(self): return self
+ def __exit__(self,*args): pass
+ def close(self): pass
+ def read(self,limit):
+  self.length=0
+  return body[:limit]
+ns['HTTPConnection']=Connection
+def authorize(): ns['authorize'](step,2,0,'shop')
+def rejects():
+ try: authorize()
+ except exc.StopTest: return
+ raise AssertionError('Invalid approval accepted')
+authorize()
+for body in (b'{"outcome":"pass"}',b'{"outcome":"deny","outcome":"authorized"}',b'{"outcome":"authorized","more":true}'):
+ rejects()
+body,status=approval,307
+rejects()
+status,stale=200,True
+rejects()
+assert len(attempts)==len(set(attempts))==6
+os.environ['MINIPERF_RUNTIME_PROTOCOL']='1'
+rejects()
+assert len(attempts)==6
+print('Locust control and request authorization checks passed')
+`;
+const tests=python+grantChecks;
+if(process.argv.includes('--emit-python'))process.stdout.write(tests);
+else {
+  const result=spawnSync('python3',['-IB','-'],{input:tests,encoding:'utf8',timeout:30000});
+  if(result.error)throw result.error;
+  assert.equal(result.status,0,result.stderr);
+}

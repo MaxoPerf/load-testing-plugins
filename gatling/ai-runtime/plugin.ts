@@ -1,8 +1,9 @@
 /** Emit MiniPerfRuntime.java for the Gatling 3.13 Java DSL. */
 export function gatlingRuntimePlugin(stepIds:readonly string[],timeoutMs:number,
     /** act, type and read steps. Every other step is an assertion. Reads need MiniPerfCorrelation. */
-    actions:Record<string,{action:'act'|'type'|'read';save?:string}>={},controls=false):string {
-  if(!Array.isArray(stepIds)||(!stepIds.length&&controls!==true)||new Set(stepIds).size!==stepIds.length||
+    actions:Record<string,{action:'act'|'type'|'read';save?:string}>={},controls=false,requests=false):string {
+  if(controls&&requests)throw Error('Gatling request authorization requires protocol 2');
+  if(!Array.isArray(stepIds)||(!stepIds.length&&controls!==true&&requests!==true)||new Set(stepIds).size!==stepIds.length||
      Array.from(stepIds).some(id=>typeof id!=='string'||!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(id)))
     throw Error('Expected distinct Gatling runtime step IDs');
   if(!Number.isInteger(timeoutMs)||timeoutMs<1||timeoutMs>120000)
@@ -110,7 +111,7 @@ public final class MiniPerfRuntime {
 
   private static boolean useV2() {
     String version = System.getenv("MINIPERF_RUNTIME_PROTOCOL");
-    ${controls?'require("3".equals(version));\n    return true;':`require(version == null || version.equals("1") || version.equals("2"));
+    ${controls||requests?'require("'+(controls?'3':'2')+'".equals(version));\n    return true;':`require(version == null || version.equals("1") || version.equals("2"));
     return "2".equals(version);`}
   }
 
@@ -193,8 +194,8 @@ public final class MiniPerfRuntime {
   }
 
   // Never run bridge traffic through Gatling's HTTP engine or block a VU event loop.
-  private static CompletableFuture<Result> decide(byte[] data, String[] action) {
-    String path = V2 ? "/v2/evaluate" : "/evaluate";
+  private static CompletableFuture<Result> decide(byte[] data, String[] action${requests?', boolean authorize':''}) {
+    String path = ${requests?'authorize ? "/v2/authorize" : ':''}V2 ? "/v2/evaluate" : "/evaluate";
     var builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+PORT+path))
         .header("Content-Type","application/json").header("Authorization","Bearer "+TOKEN);
     String attempt = V2 ? nextAttempt() : null;
@@ -205,7 +206,14 @@ public final class MiniPerfRuntime {
     return pending.thenApply(reply -> {
       if (reply.statusCode() == 504) return new Result("MiniPerf runtime bridge timed out",null);
       require(reply.statusCode() == 200);
-      if (V2) require(reply.headers().allValues(ATTEMPT).equals(List.of(attempt)));
+      if (V2) require(reply.headers().allValues(ATTEMPT).equals(List.of(attempt)));${requests?String.raw`
+      if (authorize) {
+        try {
+          var body = STRICT.readTree(StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(reply.body())).toString());
+          require(body.isObject() && body.size() == 1 && "authorized".equals(body.path("outcome").textValue()));
+          return new Result("",null);
+        } catch (java.io.IOException invalid) { throw new IllegalArgumentException(ERROR); }
+      }`:''}
       if (action != null) return new Result("",answer(reply.body(),action[1].equals("read")));
       var match = VERDICT.matcher(new String(reply.body(), StandardCharsets.UTF_8));
       require(match.matches());
@@ -226,7 +234,7 @@ public final class MiniPerfRuntime {
       input.put("stepId",step);
       byte[] data = JSON.writeValueAsBytes(input);
       require(data.length <= 131072);
-      return decide(data,ACTIONS.get(step));
+      return decide(data,ACTIONS.get(step)${requests?',false':''});
     } catch (Exception invalid) {
       return CompletableFuture.completedFuture(new Result(ERROR,null));
     }
@@ -302,10 +310,40 @@ public final class MiniPerfRuntime {
         .exec(${controls?'timed(captured)':'captured'}).exec(bridge)
         .exec(crashLoadGeneratorIf(s -> s.getString(KEY), s -> !"".equals(s.getString(KEY))))
         .exec(s -> s.remove(KEY));
-  }${controls?controlSource:''}
+  }${controls?controlSource:requests?requestSource:''}
 }
 `;
 }
+
+const requestSource=String.raw`
+
+  // One decision for this VU and iteration. Never cache or apply a returned URL.
+  public static ChainBuilder authorize(String step, String method, String url, int status) {
+    require(System.getProperty("jdk.httpclient.HttpClient.log","").isEmpty()
+        && !Boolean.getBoolean("jdk.internal.httpclient.debug")
+        && TOKEN != null && TOKEN.matches("[A-Za-z0-9_-]{32,128}")
+        && PORT != null && PORT.matches("[1-9][0-9]{0,4}") && Integer.parseInt(PORT) <= 65535);
+    ActionBuilder bridge = () -> (context,next) -> new Action() {
+      public String name() { return "MiniPerf authorize " + step; }
+      public Logger logger() { return next.logger(); }
+      public void com$typesafe$scalalogging$StrictLogging$_setter_$logger_$eq(Logger unused) {}
+      public void execute(io.gatling.core.session.Session raw) {
+        Session s = new Session(raw);
+        try {
+          require(!s.isFailed());
+          var frame = Map.of("stepId",step,"scenario",s.scenario(),"vu",s.getLong("__miniperf_user"),
+              "iteration",s.getInt("iteration"),"method",method,"url",url,"status",status,"followRedirects",false);
+          decide(JSON.writeValueAsBytes(frame),null,true).thenAccept(result ->
+              next.$bang(s.set(KEY,result.error).asScala()));
+        } catch (Exception invalid) {
+          next.$bang(s.set(KEY,ERROR).asScala());
+        }
+      }
+    };
+    return exec(bridge)
+        .exec(crashLoadGeneratorIf(s -> s.getString(KEY), s -> !"".equals(s.getString(KEY))))
+        .exec(s -> s.remove(KEY));
+  }`;
 
 const controlSource=String.raw`
 

@@ -97,3 +97,50 @@ const assertion=runInNewContext(k6RuntimePlugin(['assertion'],1000,true).replace
 options.thresholds=assertion.runtimeThresholds;
 assert.throws(()=>assertion.evaluate('assertion',{status:200,body:'ok',headers:{},request:{headers:{},method:'GET'}},0,'shop',undefined,100),/rejected/);
 assert.equal(postTimeout,'1ms');
+
+// A runtime request requires its own v2 grant before the application call.
+assert.doesNotMatch(k6RuntimePlugin(['check'],1000),/\/v2\/authorize/);
+assert.throws(()=>k6RuntimePlugin(['check'],1000,false,['check']));
+assert.throws(()=>k6RuntimePlugin([],1000,false,['bad name']));
+const grants=k6RuntimePlugin([],1000,false,['order']);
+const attempts=[],checks=[];
+const step={id:'order',method:'GET',url:'https://example.test/orders',status:200};
+const approval='{"outcome":"authorized"}';
+let body=approval,status=200,stale=false;
+env.MINIPERF_RUNTIME_PROTOCOL='2';
+const grant=runInNewContext(grants.replace(/^import .*;$/gm,'').replace(/^export /gm,'')+'\n({authorize,runtimeThresholds})',{
+  __ENV:env,crypto:{randomBytes},exec:{vu:{idInTest:2},test:{options,abort(){throw Error('rejected');}}},
+  check(value,names,tags){checks.push([Object.keys(names)[0],tags.miniperf_internal]);return true;},
+  http:{CookieJar:class {},post(url,payload,{headers,tags,redirects}){
+    assert.equal(url,'http://127.0.0.1:3456/v2/authorize');
+    assert.equal(headers.Authorization,'Bearer '+env.MINIPERF_RUNTIME_TOKEN);
+    assert.equal(headers['Content-Type'],'application/json');
+    assert.equal(tags.miniperf_internal,'runtime');
+    assert.equal(redirects,0);
+    assert.deepEqual(JSON.parse(payload),{stepId:'order',scenario:'shop',vu:2,iteration:0,method:'GET',
+      url:step.url,status:200,followRedirects:false});
+    const attempt=headers['X-MiniPerf-Attempt'];
+    assert.match(attempt,/^[a-f0-9]{32}$/);
+    attempts.push(attempt);
+    return {status,body,headers:{'X-Miniperf-Attempt':stale?attempts[0]:attempt}};
+  }},
+});
+options.thresholds=grant.runtimeThresholds;
+const authorize=()=>grant.authorize(step,0,'shop');
+authorize();
+assert.deepEqual(checks,[['MiniPerf runtime order','runtime']]);
+for(const bad of ['{"outcome":"pass"}','{"outcome":"denied","outcome":"authorized"}','{"outcome":"authorized","more":true}']){
+  body=bad;
+  assert.throws(authorize,/rejected/);
+}
+body=approval;
+status=307;
+assert.throws(authorize,/rejected/);
+status=200;
+stale=true;
+assert.throws(authorize,/rejected/);
+assert.equal(attempts.length,6);
+assert.equal(new Set(attempts).size,6);
+env.MINIPERF_RUNTIME_PROTOCOL='1';
+assert.throws(authorize,/rejected/);
+assert.equal(attempts.length,6);
