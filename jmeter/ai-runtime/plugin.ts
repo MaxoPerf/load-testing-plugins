@@ -149,7 +149,8 @@ String protect(sample, String token, String body) {
             for (String name : node.fieldNames().toList()) {
                 if (repeated(name) || privateText.matcher(name).find()) throw new IOException()
                 if (privateName.matcher(name).find()) {
-                    node.set(name, redacted)
+                    // The bridge also collects private values. Keep the public mask out of that set.
+                    node.remove(name)
                     altered = true
                 } else node.set(name, mask(node.get(name)))
             }
