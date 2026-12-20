@@ -123,7 +123,7 @@ public final class MiniPerfRuntime {
   private static void collect(Set<String> secrets, io.netty.handler.codec.http.HttpHeaders headers) {
     for (var entry : headers) {
       String name = entry.getKey(), value = entry.getValue();
-      if (!SENSITIVE.matcher(name).find()) continue;
+      if (!SENSITIVE.matcher(name).find()${controls ? " && !PRIVATE.matcher(name).find()" : ""}) continue;
       secrets.add(value.replaceFirst("(?i)^(bearer|basic)\\s+", ""));
       if (name.equalsIgnoreCase("cookie") || name.equalsIgnoreCase("set-cookie")) {
         for (String part : value.split(";")) {
@@ -299,7 +299,7 @@ public final class MiniPerfRuntime {
       }
     };
     return exec(session -> session.set(KEY,new Observation()))
-        .exec(captured).exec(bridge)
+        .exec(${controls?'timed(captured)':'captured'}).exec(bridge)
         .exec(crashLoadGeneratorIf(s -> s.getString(KEY), s -> !"".equals(s.getString(KEY))))
         .exec(s -> s.remove(KEY));
   }${controls?controlSource:''}
@@ -315,6 +315,7 @@ const controlSource=String.raw`
     long deadline;
     int attempt, bodies;
     String observation;
+    String kind = "", slots = "";
     JsonNode value;
   }
   private static final class State {
@@ -330,6 +331,33 @@ const controlSource=String.raw`
 
   public static ChainBuilder guard() {
     return exec(s -> !STOP.exists() && now() < state(s).deadline() ? s : s.markAsFailed());
+  }
+
+  // Gatling 3.13 takes a fixed requestTimeout when an HTTP action is built.
+  // Build its native action with this user's remaining time at dispatch. Checks,
+  // cookies, transport cancellation and sample reporting still belong to Gatling.
+  public static ActionBuilder timed(HttpRequestActionBuilder request) {
+    return () -> (context,next) -> {
+      Action ordinary = request.asScala().build(context,next);
+      long configured = context.coreComponents().configuration().http().requestTimeout().toMillis();
+      return new Action() {
+        public String name() { return ordinary.name(); }
+        public Logger logger() { return ordinary.logger(); }
+        public void com$typesafe$scalalogging$StrictLogging$_setter_$logger_$eq(Logger unused) {}
+        public void execute(io.gatling.core.session.Session raw) {
+          Session s = new Session(raw);
+          long deadline = state(s).deadline();
+          long remaining = deadline == Long.MAX_VALUE ? Long.MAX_VALUE : deadline - now();
+          if (STOP.exists() || remaining <= 0) {
+            next.$bang(s.markAsFailed().asScala());
+          } else if (deadline == Long.MAX_VALUE || (configured > 0 && configured <= remaining)) {
+            ordinary.$bang(raw);
+          } else {
+            request.requestTimeout(Duration.ofMillis(remaining)).asScala().build(context,next).$bang(raw);
+          }
+        }
+      };
+    };
   }
 
   public static Duration delay(Session s, long ms) {
@@ -352,7 +380,7 @@ const controlSource=String.raw`
       String name = field.getKey();
       if (SENSITIVE.matcher(name).find() || PRIVATE.matcher(name).find()) {
         require(field.getValue().isValueNode());
-        if (field.getValue().isTextual()) secrets.add(field.getValue().textValue());
+        if (field.getValue().isTextual() || field.getValue().isNumber()) secrets.add(field.getValue().asText());
         fields.remove();
       }
     }
@@ -369,7 +397,7 @@ const controlSource=String.raw`
       body = JSON.writeValueAsString(tree);
       try (var parser = JSON.getFactory().createParser(body)) {
         for (JsonToken token; (token = parser.nextToken()) != null;)
-          if (token == JsonToken.FIELD_NAME || token == JsonToken.VALUE_STRING) {
+          if (token == JsonToken.FIELD_NAME || token == JsonToken.VALUE_STRING || token.isNumeric()) {
             inspect(parser.getText(),secrets);
             require(!PRIVATE_TEXT.matcher(parser.getText()).find());
           }
@@ -428,7 +456,10 @@ const controlSource=String.raw`
       public void com$typesafe$scalalogging$StrictLogging$_setter_$logger_$eq(Logger unused) {}
       public void execute(io.gatling.core.session.Session raw) {
         Session s = new Session(raw);
-        CompletableFuture.completedFuture(s).thenCompose(user -> send.apply(user)).whenComplete((reply,error) -> {
+        CompletableFuture.completedFuture(s).thenCompose(user -> {
+          require(!user.isFailed());
+          return send.apply(user);
+        }).whenComplete((reply,error) -> {
           if (error == null) next.$bang(s.set(KEY,false).asScala());
           else abort(s).whenComplete((ignored,failed) -> next.$bang(s.set(KEY,true).asScala()));
         });
@@ -448,8 +479,13 @@ const controlSource=String.raw`
   public static Session reset(Session s) { return s.set(STATE,new State()); }
 
   public static ChainBuilder begin(String node, String path, long timeout, String destination) {
+    return begin(node,path,timeout,destination,"","");
+  }
+
+  public static ChainBuilder begin(String node, String path, long timeout, String destination, String kind, String slots) {
     return exchange(s -> {
       Visit v = new Visit();
+      v.kind = kind; v.slots = slots;
       var row = state(s);
       var loop = new ArrayList<Integer>();
       for (Visit parent : row.stack) if (parent.bodies > 0) loop.add(parent.bodies);
@@ -494,7 +530,7 @@ const controlSource=String.raw`
       String value = headers[i+1];
       request = request.header(headers[i], s -> value);
     }
-    return guard().exec(capture(request)).exec(observe(""));
+    return guard().exec(timed(capture(request))).exec(observe(""));
   }
 
   public static Session body(Session s) { current(s).bodies++; return s; }
@@ -504,18 +540,22 @@ const controlSource=String.raw`
   }
   public static Duration interval(Session s, long ms) { return delay(s,current(s).attempt == 0 ? 0 : ms); }
 
+  private static List<String> skippedSlots(Visit v, String kind, String slots) {
+    var skipped = new ArrayList<String>();
+    if (!slots.isEmpty() && v.bodies == 0) skipped.addAll(List.of(slots.split(",")));
+    if (v.value != null && kind.equals("if")) skipped.remove(v.value.booleanValue() ? "then" : "else");
+    if (v.value != null && kind.equals("switch")) skipped.remove("cases." + v.value.textValue());
+    return skipped;
+  }
+
   public static ChainBuilder end(String kind, String destination, String slots) {
     return exchange(s -> {
       Visit v = current(s);
       require(v.value != null && now() < v.deadline && !STOP.exists());
-      var skipped = new ArrayList<String>();
-      if (!slots.isEmpty() && v.bodies == 0) skipped.addAll(List.of(slots.split(",")));
-      if (kind.equals("if")) skipped.remove(selected(s) ? "then" : "else");
-      if (kind.equals("switch")) skipped.remove("cases." + label(s));
       if (kind.equals("while")) require(!selected(s));
       if (kind.equals("until") || kind.equals("waitFor")) require(selected(s));
       state(s).stack.removeLast();
-      return control(terminal(v,"passed",skipped),v.deadline).thenAccept(ack -> {
+      return control(terminal(v,"passed",skippedSlots(v,kind,slots)),v.deadline).thenAccept(ack -> {
         if (!destination.isEmpty()) state(s).saved.put(destination,v.value);
       });
     });
@@ -532,7 +572,8 @@ const controlSource=String.raw`
   private static CompletableFuture<?> abort(Session s) {
     State row = s.contains(STATE) ? state(s) : null;
     if (row == null || row.stack.isEmpty()) return CompletableFuture.completedFuture(null);
-    var frame = terminal(row.stack.removeLast(),STOP.exists() ? "cancelled" : "operational_failure",List.of());
+    Visit v = row.stack.removeLast();
+    var frame = terminal(v,STOP.exists() ? "cancelled" : "operational_failure",skippedSlots(v,v.kind,v.slots));
     return post(frame,TIMEOUT).thenCompose(ack -> abort(s));
   }
 

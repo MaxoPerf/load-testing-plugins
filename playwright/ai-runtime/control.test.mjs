@@ -18,3 +18,35 @@ test('the generated module is deterministic and negotiates before launching Chro
   assert.equal(result.status,0,String(result.stderr));
   assert.throws(()=>playwrightRuntimePlugin(steps,{...options,origin:'file:///'}));
 });
+
+test('shared walker retains saved step values and reports unentered while body on observation failure', async()=>{
+  const source=nodeControlPlugin();
+  const walker=source.slice(source.indexOf('async function runControls'));
+  const frames=[];
+  const frame=async(kind,fields)=>{frames.push({kind,...fields});return {value:false};};
+  const journey=async name=>name==='conditions.js'?{condition:()=>scope=>scope.step.paid===false}:
+    {assign:(scope,key,value)=>{scope.step[key.split('.').at(-1)]=value;}};
+  const create=new Function('journey','frame','stop','randomUUID','delay',walker+';return runControls');
+  const run=create(journey,frame,new AbortController(),()=> 'visit',async()=>{});
+  const actions=[];
+  await run([{kind:'decide',node:{id:'d',path:'x',destination:'step.paid'}},
+    {kind:'ifValue',condition:'test',then:[{kind:'chosen'}],else:[]}],{
+    observe:async(_node,send,confirm)=>{const reply=await send({observationId:'o',mode:'decide'});await confirm('o',reply.value);return reply.value;},
+    action:async row=>actions.push(row.kind),
+  });
+  assert.deepEqual(actions,['chosen']);
+  frames.length=0;
+  await assert.rejects(run([{kind:'while',bodySlot:'do',steps:[],node:{id:'w',path:'w'}}],{
+    observe:async()=>{throw Error('observation failed');},action:async()=>{},
+  }),/observation failed/);
+  assert.deepEqual(frames.at(-1).skippedSlots,['do']);
+});
+
+test('browser selection launches the requested channel',()=>{
+  const chrome=playwrightRuntimePlugin(steps,{...options,browser:'chrome'});
+  const chromium=playwrightRuntimePlugin(steps,{...options,browser:'chromium'});
+  assert.match(chrome,/channel:"chrome"/);
+  assert.match(chromium,/channel:"chromium"/);
+  assert.doesNotMatch(chromium,/MINIPERF_TEST_CHROME/);
+  assert.throws(()=>playwrightRuntimePlugin(steps,{...options,browser:'unknown'}),/Unsupported reviewed browser/);
+});

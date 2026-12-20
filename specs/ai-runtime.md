@@ -31,7 +31,7 @@ accept only the endpoints listed for that protocol.
 | --- | --- | --- |
 | Unset or exactly `1` | `POST /evaluate` | None. Existing hosts and workers keep their original contract. |
 | Exactly `2` | `POST /v2/evaluate` | Required on the request and echoed once on a successful HTTP response. |
-| Exactly `3` | `POST /v3/control` for decisions and `POST /v2/evaluate` for reviewed assertions | Version 2 attempt rules apply to assertions. Decision frames carry visit and observation IDs. |
+| Exactly `3` | `POST /v3/control` for decisions and `POST /v2/evaluate` for reviewed assertions | Version 2 attempt header and echo rules apply to assertions; occurrence tracking follows the reviewed traversal. Decision frames carry visit and observation IDs. |
 
 An empty string or any other value is invalid. Fail the check without
 dispatching an evaluation. Never probe another endpoint, retry with a
@@ -49,8 +49,8 @@ Assertion requests require `Authorization: Bearer <token>` and
 The VU identifier is positive. Iterations start at zero. The body is a
 UTF-8 string of at most 32 KiB. Only use approved endpoints and response
 data. Keep instructions on the host keyed by scenario and step ID. Reject
-unknown IDs, duplicate user/iteration/step combinations within a scenario,
-and exhausted grants. Bound concurrency and deadlines. Sanitize evidence
+unknown IDs and exhausted grants. For versions 1 and 2, also reject duplicate
+user/iteration/step combinations within a scenario. Bound concurrency and deadlines. Sanitize evidence
 before provider dispatch. Never log tokens or raw observations.
 
 Return HTTP 200 and a JSON object with just `{"outcome":"pass"}` or
@@ -67,8 +67,8 @@ Close the listener and discard the grant when the worker exits.
 2. The host checks the bearer grant, observation identity and header.
    Reject missing, malformed, duplicate or previously used attempts.
    Reserve the attempt and the scenario, step, VU and iteration together
-   before invoking the provider. A new attempt cannot authorize a repeated
-   identity. An attempt cannot be reused for a different identity either.
+   before invoking the provider. In version 2 a new attempt cannot authorize a
+   repeated identity. An attempt cannot be reused for a different identity.
 3. For either a pass or a fail, the host returns HTTP 200 with exactly one
    `X-MiniPerf-Attempt` response header containing the original value.
    Keep the single-field verdict JSON unchanged.
@@ -76,6 +76,25 @@ Close the listener and discard the grant when the worker exits.
    regard to case and compares the value exactly. Missing, mismatched,
    repeated or comma-joined echoes fail the check, even if the body says
    `pass`.
+
+For version 3 assertions, reserve each fresh attempt and validate the next
+occurrence in the approved traversal instead of requiring a unique identity tuple.
+For example, an assertion `stock` inside a two-pass `until` can appear twice
+with the same scenario, step, VU and iteration; both occurrences require distinct
+attempts and must occur in the reviewed order. If both observations see the
+same HTTP response, both requests can carry this body:
+
+```json
+{"scenario":"checkout","stepId":"stock","vu":1,"iteration":0,"status":200,"body":"in stock"}
+```
+
+| Reviewed occurrence | Example `X-MiniPerf-Attempt` | Host action |
+| --- | --- | --- |
+| First pass | `07fb05126f90485ebcedbdcf263344a4` | Evaluate and echo this attempt. |
+| Second pass | `84711919c26d49398e94191729678dae` | Evaluate again and echo the new attempt. |
+| After loop exit | Any fresh attempt | Reject the unreviewed occurrence. |
+
+Reusing the first attempt on the second pass also fails.
 
 The attempt identifies one exchange. It grants no permissions and belongs
 only in the bridge headers. Never include it in application requests,
@@ -155,7 +174,39 @@ page. A skipped branch sends no inference and performs no action. The k6 browser
 worker tags host calls `miniperf_internal=runtime`; raw k6 metrics contain those
 calls, so the reader must exclude them and account for browser requests separately.
 
-For verified host capture, the observation asks the trusted local host to take
+Playwright and Selenium send inline masked page evidence. The evidence object
+contains `schemaVersion: 2`, the matching `observationId` (1–64 characters), `mode: "decide"`,
+`viewport` (width and height, each 1–2048), `elements` (at most 96 and
+10 KiB serialized), and `pngBase64` (canonical base64 PNG, at most 2 MiB
+decoded, matching viewport dimensions). Each element has a sequential `e-1`,
+`e-2`, … `ref`, `role`, `name` (at most 128 characters), `bounds` (x, y,
+width, height within the viewport), and boolean `clickable` and `editable`.
+Allowed roles are button, link, img, heading, text, listitem, article, region,
+generic, textbox and combobox. Optional `maskBounds` has at most 128 rectangles;
+each rectangle is `[x,y,width,height]` with nonnegative dimensions.
+The `labels` field must match the reviewed labels in order (at most 64
+characters per label). Omit it for a boolean decision. The host validates identity,
+metadata, dimensions and labels, applies masks before dispatch, and rejects
+sensitive values in the question or element names.
+
+This inline observation contains a one-pixel masked image.
+
+```json
+{"schemaVersion":3,"kind":"observation","visitId":"v1","observationId":"93ed4cce-543d-4c63-a576-fccdecf66aed","attempt":1,"evidence":{"schemaVersion":2,"mode":"decide","observationId":"93ed4cce-543d-4c63-a576-fccdecf66aed","viewport":{"width":1,"height":1},"elements":[],"pngBase64":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAX+XDSwAAAABJRU5ErkJggg=="}}
+```
+
+If the page changes after a successful decision, the worker can send an
+`operational_failure` terminal with `staleObservationId`. Both observation
+IDs must equal the UUID of the visit’s latest successful page observation.
+Accept the frame only for the current open visit with no request in flight.
+Settle the receipt as a target-change failure. Reject a stale ID on HTTP
+evidence, a cancelled visit, or a passing terminal.
+
+```json
+{"schemaVersion":3,"kind":"terminal","visitId":"v1","observationId":"93ed4cce-543d-4c63-a576-fccdecf66aed","staleObservationId":"93ed4cce-543d-4c63-a576-fccdecf66aed","outcome":"operational_failure","skippedSlots":[],"bodyCount":0}
+```
+
+For k6 browser verified host capture, the observation asks the trusted local host to take
 evidence from the bound native browser session:
 
 ```json

@@ -28,3 +28,11 @@ test('the Selenium export negotiates v3 before starting WebDriver and closes it 
     assert.throws(()=>seleniumRuntimePlugin(steps,{...options,origin},shared));
   }
 });
+
+test('reviewed browser selection reaches WebDriver startup',()=>{
+  for(const browser of ['chrome','chromium']){
+    const script=seleniumRuntimePlugin(steps,{...options,browser},nodeControlPlugin());
+    assert.ok(script.includes('secrets,stop.signal,"'+browser+'")'));
+  }
+  assert.throws(()=>seleniumRuntimePlugin(steps,{...options,browser:'unknown'},''),/Unsupported reviewed browser/);
+});

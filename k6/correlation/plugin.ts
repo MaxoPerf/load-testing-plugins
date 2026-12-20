@@ -115,10 +115,10 @@ function readSelector(response, rule, source, cache) {
   return fields.get(key);
 }
 
-export function createCorrelation() {
+export function createCorrelation(initial) {
   const settings = exec.test.options;
   if (settings.httpDebug || settings.hosts) exec.test.abort('Unsafe k6 correlation settings');
-  const values = new Map();
+  const values = new Map(initial);
 
   function extract(response, rules) {
     try {
@@ -192,7 +192,7 @@ export function createCorrelation() {
     return !!value && value.encoded === encodeURIComponent(expected);
   }
 
-  return { extract, request, bind, is };
+  return { extract, request, bind, is, fork: () => createCorrelation(values) };
 }
 `;
 }

@@ -10,7 +10,7 @@ const stop=new AbortController();
 for(const name of ['SIGINT','SIGTERM'])process.on(name,()=>stop.abort());
 const port=process.env.MINIPERF_RUNTIME_PORT,token=process.env.MINIPERF_RUNTIME_TOKEN;
 const protocol=process.env.MINIPERF_RUNTIME_PROTOCOL;
-if((protocol!==undefined&&protocol!=='3')||!port||!/^[1-9][0-9]{0,4}$/.test(port)||Number(port)>65535||!token)
+if(protocol!=='3'||!port||!/^[1-9][0-9]{0,4}$/.test(port)||Number(port)>65535||!token)
   throw Error('Invalid runtime host');
 delete process.env.MINIPERF_RUNTIME_TOKEN;
 delete process.env.MINIPERF_RUNTIME_PORT;
@@ -50,13 +50,12 @@ async function frame(kind,fields,signal=stop.signal){
 await frame('handshake',{capability:'aiControlV1'});
 
 async function runControls(rows,driver,{user=1,iteration=1}={}){
-  const scope={user:{id:user},iteration:{id:iteration}};
+  const scope={user:{id:user},iteration:{id:iteration},step:{}};
   const {condition}=await journey('conditions.js');
   const {assign}=await journey('variables.js');
   async function walk(items,loop,signal){
     for(const row of items){
       signal.throwIfAborted();
-      scope.step={};
       if(row.kind==='ifValue'){
         const yes=condition(row.condition)(scope);
         await walk(yes?row.then:row.else,loop,signal);
@@ -67,6 +66,7 @@ async function runControls(rows,driver,{user=1,iteration=1}={}){
       }else if(row.kind==='repeat'){
         const parent=scope.loop;
         for(let i=0;i<row.count;i++){
+          if(i%128===0)await delay(0,undefined,{signal});
           scope.loop={index:i,number:i+1,count:row.count,first:i===0,last:i===row.count-1,parent};
           await walk(row.steps,[...loop,i+1],signal);
         }
@@ -92,9 +92,15 @@ async function runControls(rows,driver,{user=1,iteration=1}={}){
     const {node,kind}=row,visitId=randomUUID();
     await frame('visit-start',{visitId,nodeId:node.id,path:node.path,user,iteration,loop},parent);
     const signal=node.timeoutMs?AbortSignal.any([parent,AbortSignal.timeout(node.timeoutMs)]):parent;
-    let observationId=null,bodyCount=0,skippedSlots=[],saved,staleObservationId;
+    let observationId=null,bodyCount=0,skippedSlots=kind==='while'?[row.bodySlot]:[],saved,staleObservationId;
     const finish=outcome=>frame('terminal',{visitId,observationId,outcome,bodyCount,skippedSlots,...(outcome==='operational_failure'&&{staleObservationId})},outcome==='passed'?AbortSignal.any([signal,AbortSignal.timeout(5000)]):AbortSignal.timeout(5000));
-    const enterBody=()=>walk(row.steps,[...loop,++bodyCount],signal);
+    async function enterBody(){
+      skippedSlots=[];
+      const outer=scope.loop;
+      bodyCount++;
+      scope.loop={number:bodyCount,index:bodyCount-1,first:bodyCount===1,count:node.maxAttempts,last:bodyCount===node.maxAttempts,parent:outer};
+      try{await walk(row.steps,[...loop,bodyCount],signal);}finally{scope.loop=outer;}
+    }
     async function check(attempt){
       signal.throwIfAborted();
       let reply,confirmed=false;
@@ -166,13 +172,15 @@ interface PlaywrightOptions {
   origin:string;
   runtimeModule:string;
   playwrightModule:string;
+  browser?:'chrome'|'chromium';
   user?:number;
   iteration?:number;
 }
 
 /** Emit a standalone Node module from the reviewed, normalized control tree. */
 export function playwrightRuntimePlugin(steps:unknown[],options:PlaywrightOptions):string {
-  const {origin,runtimeModule,playwrightModule,user=1,iteration=1}=options;
+  const {origin,runtimeModule,playwrightModule,browser='chrome',user=1,iteration=1}=options;
+  if(browser!=='chrome'&&browser!=='chromium')throw Error('Unsupported reviewed browser');
   const url=new URL(origin);
   if(!['http:','https:'].includes(url.protocol)||url.origin!==origin)throw Error('Expected canonical reviewed origin');
   if(![user,iteration].every(n=>Number.isSafeInteger(n)&&n>0))throw Error('Expected positive user and iteration');
@@ -182,14 +190,29 @@ const runtimeModule=${JSON.stringify(runtimeModule)};
 const steps=${JSON.stringify(steps)},origin=${JSON.stringify(origin)};
 ${nodeControlPlugin()}
 const {chromium}=playwright;
-const browser=await chromium.launch({headless:true,executablePath:process.env.MINIPERF_TEST_CHROME,
+const browser=await chromium.launch({headless:true,channel:${JSON.stringify(browser)},
+  executablePath:${browser==='chrome'?'process.env.MINIPERF_TEST_CHROME':'process.env.MINIPERF_RUNTIME_CHROMIUM_PATH??chromium.executablePath()'},
   handleSIGINT:false,handleSIGTERM:false,timeout:20000});
 try {
   const context=await browser.newContext({viewport:{width:800,height:600},serviceWorkers:'block'});
   context.setDefaultTimeout(15000);
   const {interpolate}=await journey('variables.js');
   const tabs=[];
-  let page,current,unexpected=false;
+  let page,current,unexpected=false,opening=false;
+  context.on('page',created=>{
+    if(opening){
+      tabs.push(created);opening=false;
+      created.opener().then(opener=>{if(opener){unexpected=true;created.close().catch(()=>{});}}).catch(()=>{unexpected=true;});
+    }
+    else{unexpected=true;created.close().catch(()=>{});}
+  });
+  await context.route('**/*',route=>{
+    if(route.request().isNavigationRequest()&&!tabs.includes(route.request().frame().page())){
+      unexpected=true;
+      return route.abort();
+    }
+    return route.continue();
+  });
   const allowed=text=>{
     const url=URL.parse(text);
     return url&&['http:','https:'].includes(url.protocol)&&url.origin===origin&&!url.username&&!url.password;
@@ -201,8 +224,8 @@ try {
       if(frame.isDetached()||!allowed(frame.url()))throw Error('RUNTIME_AI_TARGET_CHANGED');
   }
   async function open(){
-    page=await context.newPage();
-    tabs.push(page);
+    opening=true;
+    try{page=await context.newPage();}finally{opening=false;}
     current=page.mainFrame();
     // Playwright routes alone see only the first navigation in a redirect chain.
     const cdp=await context.newCDPSession(page);
@@ -229,7 +252,8 @@ try {
   }
   const driver={
     action(row,scope,signal){
-      return guarded(signal,async()=>{
+      const actionSignal=row.kind==='scriptEval'?AbortSignal.any([signal,AbortSignal.timeout(15000)]):signal;
+      return guarded(actionSignal,async()=>{
         if(row.kind!=='go'||page.url()!=='about:blank')checkPage();
         switch(row.kind){
           case 'go':
@@ -275,6 +299,9 @@ try {
             break;
           default:throw Error('Invalid browser action');
         }
+      }).catch(error=>{
+        if(actionSignal.aborted&&!signal.aborted)throw Error('RUNTIME_AI_TIMEOUT');
+        throw error;
       });
     },
     observe(node,send,confirm,signal){

@@ -21,6 +21,12 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: scripts/check-public-candidate.sh "$DEFAULT_BRANCH" "$GITHUB_EVENT_NAME"
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       - run: scripts/release.sh "$GITHUB_REF_NAME" "$RUNNER_TEMP/dist"
       - uses: actions/upload-artifact@v4
         with:

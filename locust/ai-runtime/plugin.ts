@@ -21,7 +21,7 @@ from locust.exception import RescheduleTask, StopTest, StopUser
 
 _STEPS = frozenset(${JSON.stringify(stepIds)})
 _TIMEOUT = ${timeoutMs} / 1000
-_PRIVATE = re.compile(r'password|passwd|passcode|secret|token|authorization|cookie|credential|api[-_ ]?key|private[-_ ]?key|access[-_ ]?key|session|signature|^pwd$', re.I)
+_PRIVATE = re.compile(r'password|passwd|passcode|secret|token|authorization|cookie|credential|api[-_ ]?key|private[-_ ]?key|access[-_ ]?key|session|signature|email|phone|(?:^|[-_ ])(?:auth|pwd|key|csrf|xsrf|jwt)(?:$|[-_ ])', re.I)
 _environment = None
 _STOP = object()
 
@@ -57,10 +57,24 @@ def _protect(response, body, token):
             values.add(value)
             values.add(re.sub(r'^(?:bearer|basic)\s+', '', value, flags=re.I))
             if name.lower() in ('set-cookie', 'cookie'):
-                cookies = SimpleCookie(value)
-                if value and not cookies:
-                    raise ValueError()
-                values.update(cookie.value for cookie in cookies.values())
+                fields = [value]
+                if name.lower() == 'set-cookie':
+                    raw_headers = getattr(getattr(source, 'raw', None), 'headers', None)
+                    getlist = getattr(raw_headers, 'getlist', None)
+                    if callable(getlist):
+                        fields = getlist('Set-Cookie')
+                        if not fields:
+                            raise ValueError()
+                    elif ',' in value:
+                        # A joined field cannot be distinguished safely from Expires.
+                        raise ValueError()
+                for field in fields:
+                    if name.lower() == 'set-cookie' and ',' in field.split(';', 1)[0]:
+                        raise ValueError()
+                    cookies = SimpleCookie(field)
+                    if field and (not cookies or (name.lower() == 'set-cookie' and len(cookies) != 1)):
+                        raise ValueError()
+                    values.update(cookie.value for cookie in cookies.values())
 
     def inspect(item):
         if isinstance(item, str) and any(value and value in item for value in values):
@@ -208,16 +222,16 @@ def _frame(kind, labels=None, **fields):
     return value
 
 
-def run_controls(items, user, iteration, send):
+def run_controls(items, user, iteration, send, root_scope=None):
     """Run one user iteration. The native send callback returns a consumed application response."""
     saved = {}
 
-    def sequence(items, loop):
+    def sequence(items, loop, scope):
         response = None
         for node in items:
             kind = node['kind']
             if kind == 'request':
-                response = send(node)
+                response = send(node, scope)
                 if response is None:
                     raise ValueError()
             else:
@@ -226,23 +240,24 @@ def run_controls(items, user, iteration, send):
                     if type(value) is not (str if 'equals' in node else bool):
                         raise ValueError()
                     matched = value == node['equals'] if 'equals' in node else value
-                    sequence(node['children'].get('then' if matched else 'else', []), loop)
+                    sequence(node['children'].get('then' if matched else 'else', []), loop, scope.copy())
                 else:
-                    visit(node, response, loop)
+                    visit(node, response, loop, scope)
                 if kind != 'decide':
                     response = None
 
-    def visit(node, response, loop):
+    def visit(node, response, loop, scope):
         kind, children = node['kind'], node['children']
         visit_id = secrets.token_hex(16)
-        observation_id, body_count, skipped = None, 0, []
+        observation_id, body_count, skipped = None, 0, list(children)
         outcome = 'operational_failure'
         saved.pop(node.get('destination'), None)
 
         def body():
-            nonlocal body_count
+            nonlocal body_count, skipped
+            skipped = []
             body_count += 1
-            sequence(children.get('steps', children.get('do')), loop + [body_count])
+            sequence(children.get('steps', children.get('do')), loop + [body_count], scope.copy())
 
         # The outer timer also bounds any nested timer, native request or interval.
         limit = node['timeoutMs'] / 1000 if 'timeoutMs' in node else None
@@ -256,7 +271,7 @@ def run_controls(items, user, iteration, send):
                     if kind == 'until':
                         body()
                     if 'refresh' in node:
-                        response = send(node)
+                        response = send(node, scope)
                     cached = '_cached_content' if isinstance(response, FastResponse) else '_content'
                     raw = getattr(response, cached, None)
                     if not 100 <= response.status_code <= 599 or not isinstance(raw, bytes) or len(raw) > 32768:
@@ -273,7 +288,7 @@ def run_controls(items, user, iteration, send):
                     elif kind in ('if', 'switch'):
                         key = 'cases.' + value if kind == 'switch' else ('then' if value else 'else')
                         skipped = [slot for slot in children if slot != key]
-                        sequence(children.get(key, []), loop)
+                        sequence(children.get(key, []), loop, scope.copy())
                     elif kind == 'while':
                         if value:
                             body()
@@ -300,7 +315,7 @@ def run_controls(items, user, iteration, send):
                 or any(type(n) is not int or not 1 <= n <= 9007199254740991 for n in (user, iteration))):
             raise ValueError()
         _frame('handshake', capability='aiControlV1')
-        sequence(items, [])
+        sequence(items, [], root_scope if root_scope is not None else {})
     except Exception:
         if _environment is not None:
             _environment.process_exit_code = 1

@@ -8,7 +8,7 @@ assert.equal(source,k6RuntimePlugin([],1000,true));
 assert.ok(source.includes('/v3/control'));
 assert.ok(!k6RuntimePlugin(['book'],1000).includes('/v3/control'));
 const env={MINIPERF_RUNTIME_PORT:'3456',MINIPERF_RUNTIME_TOKEN:'x'.repeat(43),MINIPERF_RUNTIME_PROTOCOL:'3'};
-const options={},frames=[],calls=[];
+const options={},frames=[],calls=[],terminals=[];
 let value=false;
 const runtime=runInNewContext(source.replace(/^import .*;$/gm,'').replace(/^export /gm,'')+'\n({runControls,runtimeThresholds})',{
   __ENV:env,crypto:{randomBytes},exec:{test:{options,abort(){throw Error('rejected');}}},
@@ -19,6 +19,7 @@ const runtime=runInNewContext(source.replace(/^import .*;$/gm,'').replace(/^expo
     assert.equal(redirects,0);
     const frame=JSON.parse(payload);
     frames.push(frame.kind);
+    if(frame.kind==='terminal')terminals.push(frame);
     const body=frame.kind==='observation'?
       {schemaVersion:3,kind:'decision',observationId:frame.observationId,value}:
       {schemaVersion:3,kind:'acknowledgement'};
@@ -46,3 +47,38 @@ control.splice(1,1,{kind:'decide',id:'state',path:'steps[1]',labels:['ready','pe
   {kind:'ifValue',variable:'state',equals:'pending',children:{then:[request('saved')]}});
 run();
 assert.deepEqual(calls.slice(-2),['order','saved']);
+
+// A rejected observation still identifies both unvisited branches.
+control.splice(1,control.length-1,{kind:'if',id:'ready',path:'steps[1]',children:{then:[request('buy')],else:[request('wait')]}});
+assert.throws(()=>runtime.runControls(control,1,1,()=>({status:200,body:'secret',headers:{'X-CSRF':'secret'},request:{headers:{}}})),/rejected/);
+assert.deepEqual(Array.from(terminals.at(-1).skippedSlots),['then','else']);
+// Each body visit inherits its parent but gets a fresh writable scope.
+const rootScope={values:{outer:'kept'},fork(){return {values:{...this.values},fork:this.fork};}};
+const seen=[];
+value=false;
+const loop=[{kind:'until',id:'loop',path:'steps[0]',maxAttempts:2,intervalMs:0,children:{steps:[request('capture')]},refresh:{}}];
+let observations=0;
+// Override decisions by using a separate runner for the repeated loop.
+const scoped=runInNewContext(source.replace(/^import .*;$/gm,'').replace(/^export /gm,'')+'\n({runControls,runtimeThresholds})',{
+  __ENV:env,crypto:{randomBytes},exec:{test:{options,abort(){throw Error('rejected');}}},sleep(){},check:()=>true,
+  http:{CookieJar:class {},post(_url,payload){const f=JSON.parse(payload);return {status:200,body:JSON.stringify(f.kind==='observation'?{schemaVersion:3,kind:'decision',observationId:f.observationId,value:++observations===2}:{schemaVersion:3,kind:'acknowledgement'})};}}
+});
+scoped.runControls(loop,1,1,(node,_deadline,scope)=>{
+  if(node.kind==='request') { seen.push({...scope.values}); scope.values.item='local'; }
+  return {status:200,body:'ok',headers:{},request:{headers:{}}};
+},rootScope);
+assert.deepEqual(seen,[{outer:'kept'},{outer:'kept'}]);
+assert.deepEqual(rootScope.values,{outer:'kept'});
+// An assertion inside a bounded loop must use only the remaining budget.
+let clock=99, postTimeout;
+const assertion=runInNewContext(k6RuntimePlugin(['assertion'],1000,true).replace(/^import .*;$/gm,'').replace(/^export /gm,'')+'\n({evaluate,runtimeThresholds})',{
+  __ENV:env,crypto:{randomBytes},Date:{now:()=>clock},
+  exec:{vu:{idInTest:1},scenario:{iterationInTest:0,name:'shop'},test:{options,abort(){throw Error('rejected');}}},
+  check:()=>true,fail(){throw Error('failed');},http:{CookieJar:class {},post(_url,_payload,opts){
+    postTimeout=opts.timeout; clock=101;
+    return {status:200,body:'{"outcome":"pass"}',headers:{'X-MiniPerf-Attempt':opts.headers['X-MiniPerf-Attempt']}};
+  }}
+});
+options.thresholds=assertion.runtimeThresholds;
+assert.throws(()=>assertion.evaluate('assertion',{status:200,body:'ok',headers:{},request:{headers:{},method:'GET'}},0,'shop',undefined,100),/rejected/);
+assert.equal(postTimeout,'1ms');

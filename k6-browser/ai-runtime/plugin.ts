@@ -1,7 +1,8 @@
 /** Emit the native k6 browser runtime from an already reviewed control tree. */
-export function k6BrowserRuntimePlugin(program:unknown[],origin:string,snapshotSource:string,identity:{user?:number;iteration?:number}={},captureMode:'host'|'page'='host'):string {
+export function k6BrowserRuntimePlugin(program:unknown[],origin:string,snapshotSource:string,identity:{user?:number;iteration?:number;browser?:'chrome'|'chromium'}={},captureMode:'host'|'page'='host'):string {
   const reviewed=new URL(origin);
   if(!Array.isArray(program)||!['http:','https:'].includes(reviewed.protocol)||reviewed.origin!==origin||reviewed.username||reviewed.password||typeof snapshotSource!=='string'||!snapshotSource||snapshotSource.length>65536)throw Error('Invalid reviewed browser program');
+  if(identity.browser!==undefined&&!['chrome','chromium'].includes(identity.browser))throw Error('Unsupported reviewed browser');
   const user=identity.user??1, iteration=identity.iteration??1;
   if(!Number.isSafeInteger(user)||user<1||!Number.isSafeInteger(iteration)||iteration<1)throw Error('Invalid browser control identity');
   if(captureMode!=='host'&&captureMode!=='page')throw Error('Invalid browser capture mode');
@@ -14,6 +15,8 @@ import execution from 'k6/execution';
 import { Counter } from 'k6/metrics';
 const steps=${JSON.stringify(program)},origin=${JSON.stringify(origin)},source=${JSON.stringify(snapshotSource)},user=${user},iteration=${iteration},captureMode=${JSON.stringify(captureMode)};
 const mask='input,textarea,select,[contenteditable],iframe,frame,object,embed,[data-runtime-ai-redact],[aria-hidden=true]';
+${identity.browser?`if(__ENV.MINIPERF_RUNTIME_BROWSER!==${JSON.stringify(identity.browser)})throw Error('Unexpected browser channel');`:''}
+if(__ENV.MINIPERF_RUNTIME_PROTOCOL!=='3')throw Error('Invalid runtime protocol');
 if(!/^[1-9][0-9]{0,4}$/.test(__ENV.MINIPERF_RUNTIME_PORT||'')||Number(__ENV.MINIPERF_RUNTIME_PORT)>65535||!__ENV.MINIPERF_RUNTIME_TOKEN)throw Error('Invalid runtime host');
 let secretText;try{secretText=open('/proc/self/fd/3');}catch{throw Error('Secret descriptor unavailable');}
 let secrets;try{secrets=JSON.parse(secretText);}catch{throw Error('Invalid secret input');}
@@ -29,7 +32,10 @@ function frame(kind,fields,deadline=Infinity){
  const response=http.post(endpoint,JSON.stringify({schemaVersion:3,kind,...fields}),{headers:{'content-type':'application/json',authorization:'Bearer '+__ENV.MINIPERF_RUNTIME_TOKEN},redirects:0,timeout:Math.max(1,Math.min(20000,remaining))+'ms',tags:{name:'__miniperf_runtime',miniperf_internal:'runtime'}});
  if(response.status!==200)throw Error('Runtime host rejected '+kind);
  if(typeof response.body!=='string'||response.body.length>16384)throw Error('Invalid runtime host response');
- let result;try{result=JSON.parse(response.body);}catch{throw Error('Invalid runtime host response');}
+ let result;try{
+  const stack=[];const tokens=response.body.match(/"(?:\\\\.|[^"\\\\])*"|[{}\\[\\]:,]/g)||[];
+  for(let i=0;i<tokens.length;i++){const t=tokens[i];if(t==='{')stack.push(new Set());else if(t==='[')stack.push(null);else if(t==='}'||t===']')stack.pop();else if(t[0]==='"'&&tokens[i+1]===':'){const key=JSON.parse(t),keys=stack[stack.length-1];if(!keys||keys.has(key))throw Error('duplicate key');keys.add(key);}}
+  result=JSON.parse(response.body);}catch{throw Error('Invalid runtime host response');}
  if(!result||result.schemaVersion!==3||(kind==='observation'?result.kind!=='decision':result.kind!=='acknowledgement'||Object.keys(result).length!==2))throw Error('Invalid runtime host response');
  return result;
 }
@@ -72,14 +78,15 @@ export default async function(){
     if(row.equals===undefined?typeof stored!=='boolean':typeof stored!=='string')throw Error('Invalid decision value');
     await run(((row.equals===undefined?stored:stored===row.equals)?row.then:row.else)??[],loop,outerDeadline);
    }
-   else if(row.kind==='go'){await page.goto(row.url);await checkOrigin();}
-   else if(row.kind==='click'){await checkOrigin();await page.locator(row.selector).click();await checkOrigin();}
+   else if(row.kind==='go'){const remaining=outerDeadline-Date.now();if(remaining<=0)throw Error('RUNTIME_AI_TIMEOUT');await page.goto(row.url,Number.isFinite(remaining)?{timeout:Math.max(1,remaining)}:{});await checkOrigin();if(Date.now()>=outerDeadline)throw Error('RUNTIME_AI_TIMEOUT');}
+   else if(row.kind==='click'){await checkOrigin();const remaining=outerDeadline-Date.now();if(remaining<=0)throw Error('RUNTIME_AI_TIMEOUT');await page.locator(row.selector).click(Number.isFinite(remaining)?{timeout:Math.max(1,remaining)}:{});await checkOrigin();if(Date.now()>=outerDeadline)throw Error('RUNTIME_AI_TIMEOUT');}
    else{
     if(row.kind==='decide')delete variables[row.node.destination];
     await checkOrigin();const visitId=uuid();frame('visit-start',{visitId,nodeId:row.node.id,path:row.node.path,user,iteration,loop},outerDeadline);
     const bounded=['waitFor','while','until'].includes(row.kind);
     const deadline=Math.min(outerDeadline,Date.now()+(bounded?row.node.timeoutMs:20000));
     let observationId=null,bodyCount=0,terminal=false,staleObservationId;
+    let skippedSlots=row.kind==='if'?(row.hasElse?['then','else']:['then']):row.kind==='switch'?row.node.labels.map(label=>'cases.'+label):['while','until'].includes(row.kind)?[row.bodySlot]:[];
     const changed=()=>{staleObservationId=observationId;throw Error('RUNTIME_AI_TARGET_CHANGED');};
     const check=()=>{if(Date.now()>=deadline)throw Error('RUNTIME_AI_TIMEOUT');};
     const observe=async attempt=>{
@@ -98,11 +105,11 @@ export default async function(){
      let value;
      if(bounded){
       for(let attempt=1;attempt<=row.node.maxAttempts;attempt++){
-       check();if(row.kind==='until'){bodyCount++;await run(row.steps,loop.concat(attempt),deadline);check();}
+       check();if(row.kind==='until'){bodyCount++;skippedSlots=[];await run(row.steps,loop.concat(attempt),deadline);check();}
        value=await observe(attempt);
        if(row.kind==='while'){
         if(!value)break;
-        bodyCount++;await run(row.steps,loop.concat(attempt),deadline);check();
+        bodyCount++;skippedSlots=[];await run(row.steps,loop.concat(attempt),deadline);check();
         if(attempt===row.node.maxAttempts)throw Error('RUNTIME_AI_ATTEMPTS_EXHAUSTED');
        }else if(value)break;
        else if(attempt===row.node.maxAttempts)throw Error('RUNTIME_AI_ATTEMPTS_EXHAUSTED');
@@ -112,18 +119,16 @@ export default async function(){
       value=await observe(1);
       if(row.kind!=='decide'){
        const selected=row.kind==='if'?(value?'then':'else'):value;
+       skippedSlots=row.kind==='if'?(value?(row.hasElse?['else']:[]):['then']):row.node.labels.filter(label=>label!==value).map(label=>'cases.'+label);
        await run(row.kind==='if'?row[selected]:row.cases[selected],loop,outerDeadline);
        if(Date.now()>=outerDeadline)throw Error('RUNTIME_AI_TIMEOUT');
       }
      }
-     const skippedSlots=bounded?(row.kind!=='waitFor'&&bodyCount===0?[row.bodySlot]:[]):row.kind==='decide'?[]:row.kind==='if'?(value?(row.hasElse?['else']:[]):['then']):row.node.labels.filter(label=>label!==value).map(label=>'cases.'+label);
-     frame('terminal',{visitId,observationId,outcome:'passed',bodyCount,skippedSlots},bounded?deadline:outerDeadline);terminal=true;
+     terminal=true;frame('terminal',{visitId,observationId,outcome:'passed',bodyCount,skippedSlots},bounded?deadline:outerDeadline);terminal=true;
      if(row.kind==='decide')variables[row.node.destination]=value;
     }catch(error){
      if(!terminal){
-      const skippedSlots=!staleObservationId||bodyCount?[]:row.kind==='if'?(row.hasElse?['then','else']:['then']):
-       row.kind==='switch'?row.node.labels.map(label=>'cases.'+label):row.kind==='while'?[row.bodySlot]:[];
-      frame('terminal',{visitId,observationId,staleObservationId,outcome:'operational_failure',bodyCount,skippedSlots});
+      terminal=true;frame('terminal',{visitId,observationId,staleObservationId,outcome:'operational_failure',bodyCount,skippedSlots});
      }
      throw error;
     }

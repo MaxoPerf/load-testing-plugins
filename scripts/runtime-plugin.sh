@@ -9,7 +9,7 @@ case "${2:-}" in
   gatling) file=MiniPerfRuntime.java ;;
   *) exit 2 ;;
 esac
-feature="${PLUGIN_FEATURE:-ai-runtime}"
+feature="${3:?feature required}"
 if [[ "$feature" == correlation ]]; then
   case "$2" in
     k6) file=correlation.js ;;
@@ -24,8 +24,8 @@ args=(--rm --network none --read-only --user "$(id -u):$(id -g)" -v "$root:/plug
 case "$1" in
   test) ;;
   build)
-    mkdir -p "${3:?output directory required}"
-    args+=(-v "$(cd "$3" && pwd):/out" --tmpfs /work:mode=1777)
+    mkdir -p "${4:?output directory required}"
+    args+=(-v "$(cd "$4" && pwd):/out" --tmpfs /work:mode=1777)
     ;;
   *) exit 2 ;;
 esac

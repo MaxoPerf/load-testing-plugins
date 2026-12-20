@@ -22,10 +22,12 @@ grep -q ' demo-1.2.3.tar.gz$' "$tmp/ok/SHA256SUMS" || die "artifact missing from
 # The tool name can contain a hyphen. Each browser runtime has its own directory.
 for driver in k6-browser playwright selenium; do
   mkdir -p "$r/$driver/ai-runtime"
-  cp "$r/locust/demo/build.sh" "$r/$driver/ai-runtime/build.sh"
+  # shellcheck disable=SC2016 # RELEASE_VERSION is read by the fixture.
+  printf '#!/bin/sh\ntouch "$1/%s-ai-runtime-${RELEASE_VERSION}.tar.gz"\n' "$driver" >"$r/$driver/ai-runtime/build.sh"
+  chmod +x "$r/$driver/ai-runtime/build.sh"
   "$r/scripts/release.sh" "$driver-ai-runtime-v1.2.3" "$tmp/$driver" >"$tmp/log" 2>&1 ||
     die "$driver release was routed to the wrong plugin"
-  grep -q ' demo-1.2.3.tar.gz$' "$tmp/$driver/SHA256SUMS" || die "$driver archive missing"
+  grep -q " $driver-ai-runtime-1.2.3.tar.gz$" "$tmp/$driver/SHA256SUMS" || die "$driver archive missing"
 done
 if "$r/scripts/release.sh" k6-browser-ai-runtime-v1.2 "$tmp/invalid" >"$tmp/log" 2>&1; then
   die "incomplete browser release version accepted"
@@ -48,6 +50,34 @@ if "$r/scripts/release.sh" locust-demo-v1.2.3 "$tmp/none" >"$tmp/log" 2>&1; then
 fi
 grep -q 'no artifact name carries version 1.2.3' "$tmp/log" || die "wrong failure"
 
+# A runtime tag must not publish a different plugin archive.
+# shellcheck disable=SC2016 # RELEASE_VERSION is read by the fixture.
+printf '#!/bin/sh\ntouch "$1/k6-correlation-${RELEASE_VERSION}.tar.gz"\n' >"$r/k6-browser/ai-runtime/build.sh"
+if "$r/scripts/release.sh" k6-browser-ai-runtime-v1.2.3 "$tmp/wrong-identity" >"$tmp/log" 2>&1; then
+  die "wrong runtime archive identity accepted"
+fi
+grep -q 'unexpected runtime archive identity' "$tmp/log" || die "wrong identity failure"
+
+# Wrapper selection must ignore inherited feature variables for both operations.
+mkdir -p "$tmp/bin"
+cat >"$tmp/bin/docker" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$@" >"$DOCKER_ARGS"
+STUB
+chmod +x "$tmp/bin/docker"
+for engine in k6 jmeter locust gatling; do
+  for feature in ai-runtime correlation; do
+    for action in test build; do
+      mkdir -p "$tmp/wrapper-out"
+      args=()
+      if [[ "$action" == build ]]; then args+=("$tmp/wrapper-out"); fi
+      DOCKER_ARGS="$tmp/docker-args" PATH="$tmp/bin:$PATH" PLUGIN_FEATURE=wrong \
+        "$scripts/../$engine/$feature/$action.sh" "${args[@]}" >"$tmp/log" 2>&1 || die "$engine $feature $action failed"
+      grep -Fxq "/plugins/$engine/$feature" "$tmp/docker-args" || die "$engine $feature $action selected wrong feature"
+    done
+  done
+done
+
 # check-public.sh
 c="$tmp/public"
 mkdir -p "$c/scripts" "$c/locust/live-control" "$c/k6"
@@ -64,4 +94,5 @@ for word in "patch-""bzt" "_max""operf_vu"; do
   grep -q 'runner-only name' "$tmp/log" || die "wrong failure for $word"
   rm "$c/k6/f"
 done
+"$scripts/tests/public-candidate.sh"
 echo "scripts tests: ok"

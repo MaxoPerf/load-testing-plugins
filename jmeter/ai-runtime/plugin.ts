@@ -8,8 +8,7 @@ export function jmeterRuntimePlugin(stepIds:readonly string[],timeoutMs:number,
     throw Error('Expected distinct JMeter runtime step IDs');
   if(!Number.isInteger(timeoutMs)||timeoutMs<1||timeoutMs>120000)
     throw Error('Invalid JMeter runtime timeout');
-  return String.raw`import com.fasterxml.jackson.core.JsonToken
-import com.fasterxml.jackson.databind.DeserializationFeature
+  return String.raw`import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.ObjectMapper
 import groovy.transform.CompileStatic
 import groovy.transform.Field
@@ -67,7 +66,15 @@ static String origin(URL url) {
     .proxy(HttpClient.Builder.NO_PROXY).version(HttpClient.Version.HTTP_1_1)
     .followRedirects(HttpClient.Redirect.NEVER).build()
 
-void protect(sample, String token, String body) {
+@Field static final privateName = ~/(?i)password|passwd|passcode|secret|token|authorization|cookie|credential|(?:api|private|access)[-_ ]?key|session|signature|email|phone|(?:^|[-_ ])(?:auth|pwd|key|csrf|xsrf|jwt)(?:$|[-_ ])/
+@Field static final privateText = ~/(?i)\b(?:Bearer|Basic)\s+\S+|https?:\/\/[^\s"']+|\beyJ[\w-]*\.[\w-]*\.[\w-]*|\b[\w.%+-]+@[\w.-]+\.[a-z]{2,}\b|\b\w*(?:password|passwd|secret|token|authorization|cookie|api[_-]?key|signature)\w*\s*[:=]\s*[^\r\n]*/
+
+static void requirePrivateTransport() {
+    if (System.getProperty('jdk.httpclient.HttpClient.log', '') || Boolean.getBoolean('jdk.internal.httpclient.debug') ||
+            System.getProperty('javax.net.debug') != null) throw new IOException()
+}
+
+String protect(sample, String token, String body) {
     def secrets = [token] as Set
     def addCookie = { String field ->
         for (String item : field.split(';')) {
@@ -94,7 +101,7 @@ void protect(sample, String token, String body) {
                 type = line.substring(separator + 1).split(';', 2)[0].trim().toLowerCase(Locale.ROOT)
                 if (!(type ==~ /text\/plain|application\/(?:[a-z0-9._-]+\+)?json/)) throw new IOException()
             }
-            if (!(name =~ /(?i)password|passwd|passcode|secret|token|authorization|cookie|credential|api[-_ ]?key|private[-_ ]?key|access[-_ ]?key|session|signature|^pwd$/)) continue
+            if (!privateName.matcher(name).find()) continue
             String field = line.substring(separator + 1).trim()
             secrets.add(field)
             secrets.add(field.replaceFirst(/(?i)^(?:bearer|basic)\s+/, ''))
@@ -108,16 +115,58 @@ void protect(sample, String token, String body) {
         }
     }
     inspect(body)
-    // Scan decoded keys and strings too, including duplicate fields.
-    if (type?.endsWith('json') || (body =~ /^\s*[\[{"]/)) {
-        json.factory.createParser(body).withCloseable { parser ->
-            def root = parser.parsingContext
-            while (parser.nextToken() != null) {
-                if (parser.currentToken() in [JsonToken.FIELD_NAME, JsonToken.VALUE_STRING]) inspect(parser.text)
-            }
-            if (root.entryCount != 1) throw new IOException()
+    if (body.isEmpty() && sample.metaClass.respondsTo(sample, 'getHTTPMethod') && sample.getHTTPMethod() == 'HEAD') return body
+    if (!(type?.endsWith('json') || (body =~ /^\s*[\[{"]/))) {
+        if (body.stripLeading().startsWith('<')) throw new IOException()
+        String masked = privateText.matcher(body).replaceAll('[REDACTED]')
+        if (masked.getBytes(StandardCharsets.UTF_8).length > 32768) throw new IOException()
+        return masked
+    }
+    def root = strict.readTree(body)
+    if (root == null || root.isMissingNode()) throw new IOException()
+    def privateValues = [] as Set
+    def collect
+    collect = { node, boolean hidden, int depth ->
+        if (depth > 16 || privateValues.size() > 128) throw new IOException()
+        if (node.isObject()) node.fields().each { entry ->
+            inspect(entry.key)
+            collect(entry.value, hidden || privateName.matcher(entry.key).find(), depth + 1)
+        } else if (node.isArray()) node.each { collect(it, hidden, depth + 1) }
+        else if (node.isTextual() || node.isNumber()) {
+            String value = node.asText()
+            inspect(value)
+            if (hidden && value) privateValues.add(value)
         }
     }
+    collect(root, false, 0)
+    if (privateValues.size() > 128) throw new IOException()
+    boolean altered = false
+    def redacted = json.getNodeFactory().textNode('[REDACTED]')
+    def repeated = { String text -> privateValues.any { secret -> text.contains(secret) } }
+    def mask
+    mask = { node ->
+        if (node.isObject()) {
+            for (String name : node.fieldNames().toList()) {
+                if (repeated(name) || privateText.matcher(name).find()) throw new IOException()
+                if (privateName.matcher(name).find()) {
+                    node.set(name, redacted)
+                    altered = true
+                } else node.set(name, mask(node.get(name)))
+            }
+        } else if (node.isArray()) {
+            for (int i = 0; i < node.size(); i++) node.set(i, mask(node.get(i)))
+        } else if ((node.isTextual() || node.isNumber()) &&
+                   (repeated(node.asText()) || privateText.matcher(node.asText()).find())) {
+            altered = true
+            return redacted
+        }
+        return node
+    }
+    def result = mask(root)
+    if (!altered) return body
+    String masked = json.writeValueAsString(result)
+    if (masked.getBytes(StandardCharsets.UTF_8).length > 32768) throw new IOException()
+    return masked
 }
 
 ${controls ? controlScript(timeoutMs) : ''}// Do not spend a grant on a sample whose status or earlier live check failed.
@@ -130,6 +179,7 @@ if (SampleResult.getAssertionResults().any { it.isFailure() || it.isError() }) {
 String failure = 'Invalid MiniPerf runtime configuration'
 boolean negative = false
 try {
+    requirePrivateTransport()
     String protocol = System.getenv('MINIPERF_RUNTIME_PROTOCOL')
     ${controls ? "if (protocol == '3') protocol = '2'\n    " : ''}if (protocol != null && protocol != '1' && protocol != '2') return
     String port = System.getenv('MINIPERF_RUNTIME_PORT')
@@ -147,7 +197,7 @@ try {
     if (!(code ==~ /[1-5][0-9]{2}/) || data == null || data.length > 32768) return
     String body = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(data)).toString()
     failure = 'Unsafe MiniPerf runtime evidence'
-    protect(SampleResult, token, body)
+    body = protect(SampleResult, token, body)
     byte[] payload = json.writeValueAsBytes([stepId:Parameters, vu:vu, iteration:iteration,
         scenario:scenario, status:code.toInteger(), body:body])
     if (payload.length > 131072) return
@@ -252,6 +302,7 @@ function controlScript(timeoutMs:number) {
     }
     def send
     try {
+        requirePrivateTransport()
         def command = json.readValue(Parameters, Map)
         setup = command.op == 'handshake'
         String port = System.getenv('MINIPERF_RUNTIME_PORT')
@@ -329,7 +380,7 @@ function controlScript(timeoutMs:number) {
             def loop = visits.findAll { it.node.kind in ['while', 'until'] }.collect { it.bodyCount }
             long deadline = visits ? visits.last().deadline : Long.MAX_VALUE
             if (command.timeoutMs) deadline = Math.min(deadline, (now() + command.timeoutMs) as long)
-            def visit = [node:command, deadline:deadline, attempt:0, bodyCount:0, skippedSlots:[],
+            def visit = [node:command, deadline:deadline, attempt:0, bodyCount:0, skippedSlots:(command.slots ?: []).toList(),
                 ids:[visitId:UUID.randomUUID().toString(), observationId:null]]
             visits.add(visit)
             send(kind:'visit-start', visitId:visit.ids.visitId, nodeId:command.id, path:command.path,
@@ -348,12 +399,12 @@ function controlScript(timeoutMs:number) {
             if (visit.attempt > 0) Thread.sleep(Math.min(node.intervalMs as long, remaining()))
             remaining()
             visit.attempt++
-            if (node.kind == 'until') visit.bodyCount++
+            if (node.kind == 'until') { visit.bodyCount++; visit.skippedSlots = [] }
         } else if (command.op == 'start' || command.op == 'check') {
             if (!prev?.isSuccessful() || !(prev.responseCode ==~ /[1-5][0-9]{2}/) ||
                     prev.responseData == null || prev.responseData.length > 32768) throw new IOException()
             String body = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(prev.responseData)).toString()
-            protect(prev, token, body)
+            body = protect(prev, token, body)
             visit.ids.observationId = UUID.randomUUID().toString()
             def answer = send(visit.ids + [kind:'observation', attempt:visit.attempt,
                 evidence:[status:prev.responseCode.toInteger(), body:body]])
@@ -366,7 +417,7 @@ function controlScript(timeoutMs:number) {
                 visit.skippedSlots = node.slots - slot
             } else {
                 if (node.kind == 'while') {
-                    if (answer) visit.bodyCount++
+                    if (answer) { visit.bodyCount++; visit.skippedSlots = [] }
                     else if (!visit.bodyCount) visit.skippedSlots = node.slots
                 }
                 boolean again = node.kind == 'while' ? answer : !answer

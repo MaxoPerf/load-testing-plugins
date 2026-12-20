@@ -11,7 +11,9 @@ if ! [[ "$tag" =~ ^(k6-browser|selenium|playwright|jmeter|k6|gatling|locust)-([a
   echo "not a release tag: $tag" >&2
   exit 2
 fi
-dir="$root/${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
+tool="${BASH_REMATCH[1]}"
+feature="${BASH_REMATCH[2]}"
+dir="$root/$tool/$feature"
 version="${BASH_REMATCH[4]}"
 [ -x "$dir/build.sh" ] || { echo "no plugin to release at $dir" >&2; exit 2; }
 mkdir -p "$2"
@@ -24,6 +26,11 @@ RELEASE_VERSION="$version" "$dir/build.sh" "$out"
 versioned=0
 for file in "$out"/*; do
   name="${file##*/}"
+  if [[ "$feature" == ai-runtime || "$feature" == correlation ]] &&
+      [[ ! -f "$file" || "$name" != "$tool-$feature-$version.tar.gz" ]]; then
+    echo "unexpected runtime archive identity: $name" >&2
+    exit 1
+  fi
   numbers="$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+' <<<"$name" || true)"
   [ -n "$numbers" ] || continue
   if [[ "$name" != *"$version"* ]] || grep -qvxF "${version%%-*}" <<<"$numbers"; then

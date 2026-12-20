@@ -3,7 +3,8 @@
 # Bracket expressions below keep this script from matching itself.
 # shellcheck disable=SC2329 # functions are invoked through report()
 set -uo pipefail
-cd "$(dirname "$0")/.." || exit 2
+# CI may apply this revision of the policy to a separate checkout.
+cd "${1:-$(dirname "$0")/..}" || exit 2
 fail=0
 
 # report <label> <command...>: grep-like exit codes (0 = found = violation).
