@@ -166,15 +166,15 @@ def _parse_xml(text):
         if not match:
             raise ValueError()
         at = match.end()
-        token = match.group(0)
+        piece = match.group(0)
         top = stack[-1]
-        if token.startswith("<!--"):
+        if piece.startswith("<!--"):
             continue
-        if token[0] != "<":
-            if token.strip():
+        if piece[0] != "<":
+            if piece.strip():
                 if top is root:
                     raise ValueError()
-                top["text"] += _entities(token)
+                top["text"] += _entities(piece)
             continue
         if not _XML_NAME_RE.fullmatch(match.group(2)):
             raise ValueError()

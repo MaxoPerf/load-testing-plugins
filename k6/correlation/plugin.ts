@@ -136,21 +136,21 @@ function readCookie(response, name) {
 function parseXml(text) {
   const root = { kids: [], text: '' };
   const stack = [root];
-  const tokens = /<!--[\s\S]*?-->|<(\/?)([^\s\/>]+)((?:\s+[^\s=\/>]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>|[^<>]+/y;
+  const pieces = /<!--[\s\S]*?-->|<(\/?)([^\s\/>]+)((?:\s+[^\s=\/>]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>|[^<>]+/y;
   let rest = text.replace(/^<\?xml\s[^>]*\?>/, '');
   let at = 0;
   while (at < rest.length) {
-    tokens.lastIndex = at;
-    const match = tokens.exec(rest);
+    pieces.lastIndex = at;
+    const match = pieces.exec(rest);
     if (!match) throw Error();
-    at = tokens.lastIndex;
-    const token = match[0];
+    at = pieces.lastIndex;
+    const piece = match[0];
     const top = stack[stack.length - 1];
-    if (token.startsWith('<!--')) continue;
-    if (token[0] !== '<') {
-      if (/\S/.test(token)) {
+    if (piece.startsWith('<!--')) continue;
+    if (piece[0] !== '<') {
+      if (/\S/.test(piece)) {
         if (top === root) throw Error();
-        top.text += decodeEntities(token);
+        top.text += decodeEntities(piece);
       }
       continue;
     }
