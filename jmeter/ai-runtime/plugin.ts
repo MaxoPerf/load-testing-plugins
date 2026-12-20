@@ -74,7 +74,14 @@ static void requirePrivateTransport() {
             System.getProperty('javax.net.debug') != null) throw new IOException()
 }
 
-String protect(sample, String token, String body) {
+static HttpRequest.Builder bridgeRequest(String port, String path, String token, boolean redacted) {
+    def builder = HttpRequest.newBuilder(URI.create('http://127.0.0.1:' + port + path))
+        .header('Content-Type', 'application/json').header('Authorization', 'Bearer ' + token)
+    if (redacted) builder.header('X-MiniPerf-Redacted', '1')
+    return builder
+}
+
+Map protect(sample, String token, String body) {
     def secrets = [token] as Set
     def addCookie = { String field ->
         for (String item : field.split(';')) {
@@ -115,12 +122,12 @@ String protect(sample, String token, String body) {
         }
     }
     inspect(body)
-    if (body.isEmpty() && sample.metaClass.respondsTo(sample, 'getHTTPMethod') && sample.getHTTPMethod() == 'HEAD') return body
+    if (body.isEmpty() && sample.metaClass.respondsTo(sample, 'getHTTPMethod') && sample.getHTTPMethod() == 'HEAD') return [body:body, redacted:false]
     if (!(type?.endsWith('json') || (body =~ /^\s*[\[{"]/))) {
         if (body.stripLeading().startsWith('<')) throw new IOException()
         String masked = privateText.matcher(body).replaceAll('[REDACTED]')
         if (masked.getBytes(StandardCharsets.UTF_8).length > 32768) throw new IOException()
-        return masked
+        return [body:masked, redacted:masked != body]
     }
     def root = strict.readTree(body)
     if (root == null || root.isMissingNode()) throw new IOException()
@@ -164,10 +171,10 @@ String protect(sample, String token, String body) {
         return node
     }
     def result = mask(root)
-    if (!altered) return body
+    if (!altered) return [body:body, redacted:false]
     String masked = json.writeValueAsString(result)
     if (masked.getBytes(StandardCharsets.UTF_8).length > 32768) throw new IOException()
-    return masked
+    return [body:masked, redacted:true]
 }
 
 ${controls ? controlScript(timeoutMs) : ''}// Do not spend a grant on a sample whose status or earlier live check failed.
@@ -198,16 +205,15 @@ try {
     if (!(code ==~ /[1-5][0-9]{2}/) || data == null || data.length > 32768) return
     String body = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(data)).toString()
     failure = 'Unsafe MiniPerf runtime evidence'
-    body = protect(SampleResult, token, body)
+    def evidence = protect(SampleResult, token, body)
     byte[] payload = json.writeValueAsBytes([stepId:Parameters, vu:vu, iteration:iteration,
-        scenario:scenario, status:code.toInteger(), body:body])
+        scenario:scenario, status:code.toInteger(), body:evidence.body])
     if (payload.length > 131072) return
 
     // Direct loopback, outside JMeter samplers, cookies and KPI accounting.
     failure = 'MiniPerf runtime bridge unavailable'
     String path = protocol == '2' ? '/v2/evaluate' : '/evaluate'
-    def builder = HttpRequest.newBuilder(URI.create('http://127.0.0.1:' + port + path))
-        .header('Content-Type', 'application/json').header('Authorization', 'Bearer ' + token)
+    def builder = bridgeRequest(port, path, token, evidence.redacted)
     String attempt = null
     if (protocol == '2') {
         byte[] nonce = new byte[16]
@@ -311,13 +317,12 @@ function controlScript(timeoutMs:number) {
         if (System.getenv('MINIPERF_RUNTIME_PROTOCOL') != '3' ||
                 !(port ==~ /[1-9][0-9]{0,4}/) || port.toInteger() > 65535 ||
                 !(token ==~ /[A-Za-z0-9_-]{32,128}/)) throw new IOException()
-        send = { Map frame ->
+        send = { Map frame, boolean redacted = false ->
             boolean failing = frame.outcome == 'operational_failure'
             long timeout = failing ? 1000L : Math.min(${timeoutMs}L, remaining())
             byte[] data = json.writeValueAsBytes([schemaVersion:3] + frame)
             if (data.length > 131072) throw new IOException()
-            def request = HttpRequest.newBuilder(URI.create('http://127.0.0.1:' + port + '/v3/control'))
-                .header('Content-Type', 'application/json').header('Authorization', 'Bearer ' + token)
+            def request = bridgeRequest(port, '/v3/control', token, redacted)
                 .timeout(Duration.ofMillis(timeout)).POST(HttpRequest.BodyPublishers.ofByteArray(data)).build()
             def pending = bridge.sendAsync(request, { info -> new RuntimeVerdict(256) } as HttpResponse.BodyHandler)
             def reply
@@ -409,10 +414,10 @@ function controlScript(timeoutMs:number) {
             if (!prev?.isSuccessful() || !(prev.responseCode ==~ /[1-5][0-9]{2}/) ||
                     prev.responseData == null || prev.responseData.length > 32768) throw new IOException()
             String body = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(prev.responseData)).toString()
-            body = protect(prev, token, body)
+            def evidence = protect(prev, token, body)
             visit.ids.observationId = UUID.randomUUID().toString()
             def answer = send(visit.ids + [kind:'observation', attempt:visit.attempt,
-                evidence:[status:prev.responseCode.toInteger(), body:body]])
+                evidence:[status:prev.responseCode.toInteger(), body:evidence.body]], evidence.redacted)
             send(visit.ids + [kind:'acknowledgement'])
             if (node.kind == 'decide') {
                 state.saved[node.destination] = answer

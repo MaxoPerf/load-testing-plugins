@@ -319,10 +319,18 @@ const controlSource=String.raw`
     String kind = "", slots = "";
     JsonNode value;
   }
+  private static final class CapturedEvidence {
+    final Map<String,Object> data;
+    final boolean redacted;
+    CapturedEvidence(Map<String,Object> data, boolean redacted) {
+      this.data = data;
+      this.redacted = redacted;
+    }
+  }
   private static final class State {
     final Deque<Visit> stack = new ArrayDeque<>();
     final Map<String,JsonNode> saved = new HashMap<>();
-    Map<String,Object> evidence;
+    CapturedEvidence evidence;
     long deadline() { return stack.isEmpty() ? Long.MAX_VALUE : stack.getLast().deadline; }
   }
   private static State state(Session s) { return s.get(STATE); }
@@ -373,8 +381,9 @@ const controlSource=String.raw`
       + "|\\b[\\w.%+-]+@[\\w.-]+\\.[a-z]{2,}\\b|\\b\\w*(?:password|passwd|secret|token|authorization|cookie|api[_-]?key|signature)\\w*\\s*[:=]\\s*[^\\r\\n]*");
 
   // Never send credential fields, or their values repeated in public fields.
-  private static void scrub(JsonNode node, Set<String> secrets, int depth) {
+  private static boolean scrub(JsonNode node, Set<String> secrets, int depth) {
     require(depth <= 16);
+    boolean removed = false;
     var fields = node.fields();
     while (fields.hasNext()) {
       var field = fields.next();
@@ -383,18 +392,21 @@ const controlSource=String.raw`
         require(field.getValue().isValueNode());
         if (field.getValue().isTextual() || field.getValue().isNumber()) secrets.add(field.getValue().asText());
         fields.remove();
+        removed = true;
       }
     }
-    for (JsonNode child : node) scrub(child,secrets,depth+1);
+    for (JsonNode child : node) removed |= scrub(child,secrets,depth+1);
+    return removed;
   }
 
-  private static Map<String,Object> masked(Response response, Session session) throws Exception {
+  private static CapturedEvidence masked(Response response, Session session) throws Exception {
     var data = evidence(response,session,"iteration");
     String body = (String) data.get("body");
+    boolean redacted;
     if (body.stripLeading().matches("(?s)[\\[{\"].*")) {
       var tree = STRICT.readTree(body);
       var secrets = new HashSet<String>();
-      scrub(tree,secrets,0);
+      redacted = scrub(tree,secrets,0);
       body = JSON.writeValueAsString(tree);
       try (var parser = JSON.getFactory().createParser(body)) {
         for (JsonToken token; (token = parser.nextToken()) != null;)
@@ -405,10 +417,12 @@ const controlSource=String.raw`
       }
     } else {
       require(!body.stripLeading().startsWith("<"));
-      body = PRIVATE_TEXT.matcher(body).replaceAll("[REDACTED]");
+      String clean = PRIVATE_TEXT.matcher(body).replaceAll("[REDACTED]");
+      redacted = !body.equals(clean);
+      body = clean;
     }
     require(body.getBytes(StandardCharsets.UTF_8).length <= 32768);
-    return Map.of("status",data.get("status"),"body",body);
+    return new CapturedEvidence(Map.of("status",data.get("status"),"body",body),redacted);
   }
 
   public static HttpRequestActionBuilder capture(HttpRequestActionBuilder request) {
@@ -421,17 +435,23 @@ const controlSource=String.raw`
   }
 
   private static CompletableFuture<JsonNode> control(Map<String,Object> frame, long deadline) {
-    require(!STOP.exists());
-    return post(frame,deadline == Long.MAX_VALUE ? TIMEOUT : Math.min(TIMEOUT,deadline-now()));
+    return control(frame,deadline,false);
   }
 
-  private static CompletableFuture<JsonNode> post(Map<String,Object> frame, long timeout) {
+  private static CompletableFuture<JsonNode> control(Map<String,Object> frame, long deadline, boolean redacted) {
+    require(!STOP.exists());
+    return post(frame,deadline == Long.MAX_VALUE ? TIMEOUT : Math.min(TIMEOUT,deadline-now()),redacted);
+  }
+
+  private static CompletableFuture<JsonNode> post(Map<String,Object> frame, long timeout, boolean redacted) {
     try {
       byte[] bytes = JSON.writeValueAsBytes(frame);
       require(bytes.length <= 131072);
-      var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+PORT+"/v3/control"))
+      var builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+PORT+"/v3/control"))
           .header("Content-Type","application/json").header("Authorization","Bearer "+TOKEN)
-          .timeout(Duration.ofMillis(timeout)).POST(HttpRequest.BodyPublishers.ofByteArray(bytes)).build();
+          .timeout(Duration.ofMillis(timeout));
+      if (redacted) builder.header("X-MiniPerf-Redacted","1");
+      var request = builder.POST(HttpRequest.BodyPublishers.ofByteArray(bytes)).build();
       var pending = CLIENT.sendAsync(request,info -> new Reply(16384));
       return pending.thenApply(reply -> {
         try {
@@ -506,7 +526,7 @@ const controlSource=String.raw`
       require(row.evidence != null);
       v.observation = nextAttempt();
       return control(Map.of("schemaVersion",3,"kind","observation","visitId",v.id,"observationId",v.observation,
-          "attempt",++v.attempt,"evidence",row.evidence),v.deadline).thenCompose(reply -> {
+          "attempt",++v.attempt,"evidence",row.evidence.data),v.deadline,row.evidence.redacted).thenCompose(reply -> {
         var value = reply.get("value");
         require(labels.isEmpty() ? value.isBoolean() : value.isTextual() && labels.contains(value.textValue()));
         return control(Map.of("schemaVersion",3,"kind","acknowledgement","visitId",v.id,
@@ -580,7 +600,7 @@ const controlSource=String.raw`
     if (row == null || row.stack.isEmpty()) return CompletableFuture.completedFuture(null);
     Visit v = row.stack.removeLast();
     var frame = terminal(v,STOP.exists() ? "cancelled" : "operational_failure",skippedSlots(v,v.kind,v.slots));
-    return post(frame,TIMEOUT).thenCompose(ack -> abort(s));
+    return post(frame,TIMEOUT,false).thenCompose(ack -> abort(s));
   }
 
   public static ChainBuilder finish() {
