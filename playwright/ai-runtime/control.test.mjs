@@ -50,3 +50,25 @@ test('browser selection launches the requested channel',()=>{
   assert.doesNotMatch(chromium,/MINIPERF_TEST_CHROME/);
   assert.throws(()=>playwrightRuntimePlugin(steps,{...options,browser:'unknown'}),/Unsupported reviewed browser/);
 });
+
+test('bounded bodies expose their current loop and restore the outer loop after each visit',async()=>{
+  const answers=[true,false,false,true],seen=[];
+  const frame=async kind=>kind==='observation'?{value:answers.shift()}:{};
+  const source=nodeControlPlugin();
+  const walker=source.slice(source.indexOf('async function runControls'));
+  const run=new Function('journey','frame','stop','randomUUID','delay',walker+';return runControls')(
+    async()=>({}),frame,new AbortController(),()=> 'visit',async()=>{});
+  const action={kind:'record'};
+  await run([{kind:'repeat',count:1,steps:[
+    ...['while','until'].map(kind=>({kind,bodySlot:'do',steps:[action],node:{id:kind,path:kind,maxAttempts:2,timeoutMs:1000,intervalMs:1}})),action]}],{
+    async observe(_node,send,confirm){
+      const reply=await send({observationId:'o',mode:'decide'});
+      await confirm('o',reply.value);
+      return reply.value;
+    },
+    async action(_row,{loop}){
+      seen.push([loop.index,loop.number,loop.count,loop.first,loop.last,loop.parent?.number]);
+    },
+  });
+  assert.deepEqual(seen,[[0,1,2,true,false,1],[0,1,2,true,false,1],[1,2,2,false,true,1],[0,1,1,true,true,undefined]]);
+});
