@@ -9,17 +9,24 @@ const origin='https://shop.example';
 const steps=[{kind:'go',url:origin+'/'},{kind:'if',node:{id:'stock',path:'steps[1]'},hasElse:true,
   then:[{kind:'click',selector:'#buy'}],else:[{kind:'click',selector:'#wait'}]}];
 
-function harness({changed=false,stale=false,mode,program=steps,replies=[false],failSelector,protocol='3',duplicateKind,lostTerminal=false,slowOrigin=false,slowTarget=false}={}) {
+function harness({changed=false,stale=false,mode,program=steps,replies=[false],failSelector,protocol='3',duplicateKind,lostTerminal=false,slowOrigin=false,slowTarget=false,afterClickUrl,detachedAfterClick=false,readinessFailure}={}) {
   const source=k6BrowserRuntimePlugin(program,origin,'function snapshot(){}',{user:2,iteration:3},mode);
-  const answers=[...replies];let now=0;
+  const answers=[...replies];let now=0,clicked=false,loading=false;
   const effects=[],frames=[],counts=[];
   const page={
+    mainFrame:()=>({url:()=>{if(slowOrigin&&frames.some(f=>f.kind==='visit-start'))now=100;return clicked&&afterClickUrl?afterClickUrl:origin+'/';}}),
     context:()=>({pages:()=>[page],close:async()=>{}}),
     goto:async url=>effects.push(url),
-    locator:selector=>({click:async options=>{if(slowTarget){assert.equal(options.timeout,10);throw Error('action timed out');}if(selector===failSelector)throw Error('fixture action failed');effects.push(selector);}}),
+    locator:selector=>({click:async options=>{if(slowTarget){assert.equal(options.timeout,10);throw Error('action timed out');}if(selector===failSelector)throw Error('fixture action failed');assert.equal(loading,false);clicked=true;effects.push(selector);
+      if(detachedAfterClick){loading=true;setImmediate(()=>{loading=false;});}}}),
     evaluate:async fn=>{
       const code=String(fn);
-      if(code.includes('location.origin')){if(slowOrigin&&frames.some(f=>f.kind==='visit-start'))now=100;return origin;}
+      if(code.includes('document.readyState')){
+        if(readinessFailure==='deadline'){now+=30000;return false;}
+        if(readinessFailure)throw Error(readinessFailure);
+        if(loading)throw Error('Cannot find context with specified id');
+        return true;
+      }
       if(code.includes('querySelectorAll'))return {metadata:{viewport:{width:800,height:600},elements:[],masks:[]},destinations:[],ids:[]};
     },
     screenshot:async()=>{const image=new Uint8Array(24);if(changed&&frames.some(f=>f.kind==="observation"))image[0]=1;image[18]=3;image[19]=32;image[22]=2;image[23]=88;return image.buffer;},
@@ -37,7 +44,7 @@ function harness({changed=false,stale=false,mode,program=steps,replies=[false],f
   const js=source.replace(/^import .*;$/gm,'').replace('export const options=','const options=').replace('export default async function(){','async function run(){')+'\n({run,options})';
   const runtime=runInNewContext(js,{
     __ENV:{MINIPERF_RUNTIME_PROTOCOL:protocol,MINIPERF_RUNTIME_PORT:'3456',MINIPERF_RUNTIME_TOKEN:'token'},
-    Date:class extends Date {static now(){return now;}},open:()=> '[]',browser:{newPage:async()=>page},http,crypto:{randomBytes},
+    Date:class extends Date {static now(){return now;}},setTimeout,clearTimeout,open:()=> '[]',browser:{newPage:async()=>page},http,crypto:{randomBytes},
     encoding:{b64encode:value=>Buffer.from(value).toString('base64')},
     Counter:class {add(value){counts.push(value)}},sleep:()=>{},
     execution:{test:{abort(reason){throw Error(reason);}}},
@@ -178,5 +185,23 @@ test('only completed final attempts carry the exhaustion marker',async()=>{
       if (failed) assert.equal(Object.hasOwn(terminal,'exhausted'),false);
       else assert.equal(terminal.exhausted,true);
     }
+  }
+});
+
+test('navigation checks survive a document context change after a click',async()=>{
+  for(const [url,allowed] of [[origin+'/next',true],['https://other.example/next',false]]){
+    const program=[{kind:'go',url:origin+'/'},{kind:'click',selector:'#next'},{kind:'click',selector:'#continue'}];
+    const {runtime,effects}=harness({program,detachedAfterClick:true,afterClickUrl:url});
+    if(allowed)await runtime.run();else await assert.rejects(runtime.run());
+    assert.deepEqual(effects,[origin+'/','#next',...(allowed?['#continue']:[])]);
+  }
+});
+
+test('readiness failure and deadline leave the dispatched click counted once',async()=>{
+  for(const [failure,reason] of [['Page closed',/RUNTIME_AI_BROWSER_FAILED/],['deadline',/RUNTIME_AI_TIMEOUT/]]){
+    const program=[{kind:'go',url:origin+'/'},{kind:'click',selector:'#first'},{kind:'click',selector:'#second'}];
+    const {runtime,effects}=harness({program,readinessFailure:failure});
+    await assert.rejects(runtime.run(),reason);
+    assert.deepEqual(effects,[origin+'/','#first']);
   }
 });

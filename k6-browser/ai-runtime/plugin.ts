@@ -53,9 +53,48 @@ export default async function(){
    const ids=result.targets.map(node=>{if(!state.ids.has(node))state.ids.set(node,++state.next);return state.ids.get(node);});
    return {metadata:result.metadata,destinations:result.destinations,ids};
   },{source,mask});}catch{throw Error('RUNTIME_AI_PAGE_SNAPSHOT_FAILED');}};
-  const checkOrigin=async()=>{const context=page.context(),pages=context?.pages();if(!Array.isArray(pages)||pages.length!==1)throw Error('Unexpected browser window');const value=await page.evaluate(()=>location.origin);if(value!==origin)throw Error('Unexpected navigation');};
+  // The main frame's URL survives document replacement during link navigation.
+  const checkOrigin=()=>{
+   const pages=page.context()?.pages();
+   if(!Array.isArray(pages)||pages.length!==1)throw Error('Unexpected browser window');
+   if(!page.mainFrame().url().startsWith(origin+'/'))throw Error('Unexpected navigation');
+  };
+  async function click(selector,outerDeadline){
+   checkOrigin();
+   const deadline=Math.min(outerDeadline,Date.now()+30000);
+   const remaining=()=>{const ms=deadline-Date.now();if(ms<=0)throw Error('RUNTIME_AI_TIMEOUT');return ms;};
+   remaining();
+   const key=uuid();
+   await page.evaluate(key=>{
+    const stop=new AbortController();
+    const state={leaving:false,stop};
+    const options={signal:stop.signal};
+    navigation.addEventListener('navigate',e=>{state.leaving=!e.destination.sameDocument;},options);
+    const stay=()=>{state.leaving=false;};
+    navigation.addEventListener('navigateerror',stay,options);
+    navigation.addEventListener('navigatesuccess',stay,options);
+    window[key]=state;
+   },key);
+   await page.locator(selector).click({timeout:remaining()});
+   // A click can stay on this document or replace it. Only inspect readiness
+   // while Chrome swaps execution contexts; never dispatch input a second time.
+   while(remaining()>0){
+    try{
+     if(await page.evaluate(key=>{
+      const state=window[key];
+      if(!state)return document.readyState==='complete';
+      if(state.leaving)return false;
+      state.stop.abort();delete window[key];return true;
+     },key))break;
+    }catch(error){
+     if(!/Cannot find context with specified id|Execution context was destroyed/i.test(String(error)))throw error;
+    }
+    await new Promise(resolve=>setTimeout(resolve,Math.min(16,remaining())));
+   }
+   checkOrigin();remaining();
+  }
   const capture=async()=>{
-   await checkOrigin();const before=await read();
+   checkOrigin();const before=await read();
    const maskId='miniperf-'+uuid();
    try{await page.evaluate(({mask,boxes,maskId})=>{
     const root=document.createElement('div');root.id=maskId;root.style.cssText='all:initial!important;position:fixed!important;inset:0!important;z-index:2147483647!important;pointer-events:none!important';
@@ -64,7 +103,7 @@ export default async function(){
     document.documentElement.append(root);if(!style.sheet)throw Error('style blocked');
    },{mask,boxes:before.metadata.masks,maskId});}catch{throw Error('RUNTIME_AI_MASK_OVERLAY_FAILED');}
    let image;try{image=await page.screenshot({fullPage:false});}catch{throw Error('RUNTIME_AI_SCREENSHOT_FAILED');}finally{await page.evaluate(id=>document.getElementById(id)?.remove(),maskId);}
-   await checkOrigin();const after=await read();if(stable(before)!==stable(after))throw Error('RUNTIME_AI_TARGET_CHANGED');
+   checkOrigin();const after=await read();if(stable(before)!==stable(after))throw Error('RUNTIME_AI_TARGET_CHANGED');
    const bytes=new Uint8Array(image);const width=(bytes[16]*16777216+bytes[17]*65536+bytes[18]*256+bytes[19]),height=(bytes[20]*16777216+bytes[21]*65536+bytes[22]*256+bytes[23]);
    if(bytes.length>2097152||width!==before.metadata.viewport.width||height!==before.metadata.viewport.height)throw Error('RUNTIME_AI_EVIDENCE_UNAVAILABLE');
    return {snapshot:before,png:encoding.b64encode(image)};
@@ -78,11 +117,11 @@ export default async function(){
     if(row.equals===undefined?typeof stored!=='boolean':typeof stored!=='string')throw Error('Invalid decision value');
     await run(((row.equals===undefined?stored:stored===row.equals)?row.then:row.else)??[],loop,outerDeadline);
    }
-   else if(row.kind==='go'){const remaining=outerDeadline-Date.now();if(remaining<=0)throw Error('RUNTIME_AI_TIMEOUT');await page.goto(row.url,Number.isFinite(remaining)?{timeout:Math.max(1,remaining)}:{});await checkOrigin();if(Date.now()>=outerDeadline)throw Error('RUNTIME_AI_TIMEOUT');}
-   else if(row.kind==='click'){await checkOrigin();const remaining=outerDeadline-Date.now();if(remaining<=0)throw Error('RUNTIME_AI_TIMEOUT');await page.locator(row.selector).click(Number.isFinite(remaining)?{timeout:Math.max(1,remaining)}:{});await checkOrigin();if(Date.now()>=outerDeadline)throw Error('RUNTIME_AI_TIMEOUT');}
+   else if(row.kind==='go'){const remaining=outerDeadline-Date.now();if(remaining<=0)throw Error('RUNTIME_AI_TIMEOUT');await page.goto(row.url,Number.isFinite(remaining)?{timeout:Math.max(1,remaining)}:{});checkOrigin();if(Date.now()>=outerDeadline)throw Error('RUNTIME_AI_TIMEOUT');}
+   else if(row.kind==='click')await click(row.selector,outerDeadline);
    else{
     if(row.kind==='decide')delete variables[row.node.destination];
-    await checkOrigin();const visitId=uuid();frame('visit-start',{visitId,nodeId:row.node.id,path:row.node.path,user,iteration,loop},outerDeadline);
+    checkOrigin();const visitId=uuid();frame('visit-start',{visitId,nodeId:row.node.id,path:row.node.path,user,iteration,loop},outerDeadline);
     const bounded=['waitFor','while','until'].includes(row.kind);
     const deadline=Math.min(outerDeadline,Date.now()+(bounded?row.node.timeoutMs:20000));
     let observationId=null,bodyCount=0,terminal=false,staleObservationId;
