@@ -43,6 +43,11 @@ docker run "${args[@]}" "$node_image" bash -euc '
 
 # The slim Node image lacks Python. Run the generated Locust tests in the
 # existing Python testkit container without a network or writable mount.
+if [[ "$1" == test && "$2" == locust && "$feature" == correlation ]]; then
+  docker run "${args[@]}" "$node_image" node --disable-warning=ExperimentalWarning /plugins/scripts/runtime-plugin.mjs test locust "$file" "${RELEASE_VERSION:-0.1.0}" correlation --emit-python |
+    docker run --rm -i --network none --read-only --user "$(id -u):$(id -g)" \
+      --entrypoint python "${TESTKIT_IMAGE:-python:3.11-slim}" -IB -
+fi
 if [[ "$1" == test && "$2" == locust && "$feature" == ai-runtime ]]; then
   docker run "${args[@]}" "$node_image" node --disable-warning=ExperimentalWarning control.test.mjs --emit-python |
     docker run --rm -i --network none --read-only --user "$(id -u):$(id -g)" \

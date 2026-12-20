@@ -62,7 +62,7 @@ grep -q 'unexpected runtime archive identity' "$tmp/log" || die "wrong identity 
 mkdir -p "$tmp/bin"
 cat >"$tmp/bin/docker" <<'STUB'
 #!/bin/sh
-printf '%s\n' "$@" >"$DOCKER_ARGS"
+printf '%s\n' "$@" >>"$DOCKER_ARGS"
 STUB
 chmod +x "$tmp/bin/docker"
 for engine in k6 jmeter locust gatling; do
@@ -71,6 +71,7 @@ for engine in k6 jmeter locust gatling; do
       mkdir -p "$tmp/wrapper-out"
       args=()
       if [[ "$action" == build ]]; then args+=("$tmp/wrapper-out"); fi
+      rm -f "$tmp/docker-args"
       DOCKER_ARGS="$tmp/docker-args" PATH="$tmp/bin:$PATH" PLUGIN_FEATURE=wrong \
         "$scripts/../$engine/$feature/$action.sh" "${args[@]}" >"$tmp/log" 2>&1 || die "$engine $feature $action failed"
       grep -Fxq "/plugins/$engine/$feature" "$tmp/docker-args" || die "$engine $feature $action selected wrong feature"
