@@ -135,12 +135,12 @@ their plugins implement the same rules.
     url: https://shop.example/login
     status: 200
     extract:
-      session: {cookie: sid}            # one Set-Cookie named sid
+      session: {setCookie: sid}         # one Set-Cookie named sid
       order: {xml: /orders/order/@id}   # one element or attribute
       token: {html: csrf}               # one <input name="csrf" value="...">
 ```
 
-- `cookie`: exactly one `Set-Cookie` with that name. Visible ASCII value of
+- `setCookie`: exactly one `Set-Cookie` with that name. Visible ASCII value of
   1-4096 characters without `;` or `,`. The cookie jar is not read or changed.
 - `xml`: an absolute path of 1-8 unprefixed element names, optionally ending
   in `/@attribute`. The document must be `application/xml` or `text/xml`, at

@@ -58,10 +58,10 @@ class Selectors(unittest.TestCase):
         self.assertTrue(response.failed)
 
     def test_cookie(self):
-        self.assertEqual(run(Response(cookies=["sid=A%2B1; Path=/; HttpOnly", "o=1"]), {"cookie": "sid"}), "A%2B1")
+        self.assertEqual(run(Response(cookies=["sid=A%2B1; Path=/; HttpOnly", "o=1"]), {"setCookie": "sid"}), "A%2B1")
         for cookies in ([], ["other=1"], ["sid=a", "sid=b; Path=/x"], ["sid="], ["sid=a,b"]):
-            self.rejects(Response(cookies=cookies), {"cookie": "sid"})
-        self.rejects(Response(cookies=["sid=a"]), {"cookie": "bad name"})
+            self.rejects(Response(cookies=cookies), {"setCookie": "sid"})
+        self.rejects(Response(cookies=["sid=a"]), {"setCookie": "bad name"})
 
     def test_xml(self):
         doc = '<?xml version="1.0"?><!-- c --><o id="A&amp;1"><a><id>x &lt; y</id></a><n/></o>'
@@ -98,7 +98,7 @@ class Selectors(unittest.TestCase):
 
     def test_unknown_selector_fails_closed(self):
         self.rejects(Response("<input name='a' value='1'>", "text/html"), {"css": "input"})
-        self.rejects(Response("<input name='a' value='1'>", "text/html"), {"html": "a", "cookie": "x"})
+        self.rejects(Response("<input name='a' value='1'>", "text/html"), {"html": "a", "setCookie": "x"})
 
     def test_reuse_is_raw_for_params(self):
         variables = {}

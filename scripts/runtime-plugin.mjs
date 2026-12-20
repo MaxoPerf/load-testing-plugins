@@ -193,12 +193,12 @@ function checkBodySelectors(factory, url, params, calls) {
   };
   const xml = {headers: {'Content-Type': 'application/xml; charset=utf-8'}};
   const html = {headers: {'Content-Type': 'text/html'}};
-  assert.equal(reuse({cookies: {sid: [{value: 'A%2B1'}]}}, {cookie: 'sid'}), url + '?ref=A%252B1');
+  assert.equal(reuse({cookies: {sid: [{value: 'A%2B1'}]}}, {setCookie: 'sid'}), url + '?ref=A%252B1');
   for (const cookies of [{}, {sid: []}, {sid: [{value: 'a'}, {value: 'b'}]}, {sid: [{value: ''}]}, {sid: [{value: 'a;b'}]}, {other: [{value: 'a'}]}]) {
-    reject({cookies}, {cookie: 'sid'});
+    reject({cookies}, {setCookie: 'sid'});
   }
-  reject({}, {cookie: 'sid'});
-  reject({cookies: {sid: [{value: 'a'}]}}, {cookie: 'bad name'});
+  reject({}, {setCookie: 'sid'});
+  reject({cookies: {sid: [{value: 'a'}]}}, {setCookie: 'bad name'});
   const doc = '<?xml version="1.0"?><!-- c --><o id="A&amp;1"><a><id>x &lt; y</id></a><n/></o>';
   assert.equal(reuse({...xml, body: doc}, {xml: '/o/a/id'}), url + '?ref=x%20%3C%20y');
   assert.equal(reuse({...xml, body: doc}, {xml: '/o/@id'}), url + '?ref=A%261');
@@ -228,5 +228,5 @@ function checkBodySelectors(factory, url, params, calls) {
   reject({...html, body: page}, {html: '1bad'});
   // Unknown selector kinds and mixed or empty rules fail closed.
   reject({...html, body: page}, {css: 'input'});
-  reject({...html, body: page}, {html: 'csrf', cookie: 'x'});
+  reject({...html, body: page}, {html: 'csrf', setCookie: 'x'});
 }

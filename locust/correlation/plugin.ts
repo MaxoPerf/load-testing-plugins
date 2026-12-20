@@ -254,7 +254,7 @@ def _selector(response, rule, cache):
         return cache[kind][name]
     if kind == "location":
         return _location(response, name)
-    if kind == "cookie":
+    if kind == "setCookie":
         return _cookie(response, name)
     if kind == "xml":
         return _xml(response, name, cache)

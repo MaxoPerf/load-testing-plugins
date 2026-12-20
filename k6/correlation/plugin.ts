@@ -228,7 +228,7 @@ function readSelector(response, rule, source, cache) {
   }
   if (kind === 'xml') return readXml(response, key, cache);
   if (!fieldName.test(key)) throw Error();
-  if (kind === 'cookie') return readCookie(response, key);
+  if (kind === 'setCookie') return readCookie(response, key);
   if (kind === 'html') return readHtml(response, key, cache);
   if (!cache.has(kind)) cache.set(kind, readFields(response, kind, source));
   const fields = cache.get(kind);
