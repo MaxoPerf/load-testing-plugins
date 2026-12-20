@@ -99,6 +99,124 @@ function readFields(response, kind, source) {
   return readPairs(body, text);
 }
 
+// Cookies, XML and HTML inputs. Every reader accepts exactly one match and
+// rejects anything it cannot prove (DOCTYPE, CDATA, prefixes, duplicates).
+const xmlName = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
+const xmlPath = /^(?:\/[A-Za-z_][A-Za-z0-9_-]{0,63}){1,8}(?:\/@[A-Za-z_][A-Za-z0-9_-]{0,63})?$/;
+const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+
+function decodeEntities(raw) {
+  if (/&(?![a-z]+;)/.test(raw)) throw Error();
+  return raw.replace(/&([a-z]+);/g, (_, name) => {
+    if (!Object.prototype.hasOwnProperty.call(entities, name)) throw Error();
+    return entities[name];
+  });
+}
+
+function publicValue(value) {
+  if (typeof value !== 'string' || !/^[\x20-\x7e]{1,4096}$/.test(value)) throw Error();
+  return value;
+}
+
+function mediaOf(response, allowed) {
+  if (!allowed.includes(readHeader(response.headers, 'content-type'))) throw Error();
+  const body = response.body;
+  if (typeof body !== 'string' || !body.length || body.length > 32768) throw Error();
+  return body;
+}
+
+function readCookie(response, name) {
+  const found = response.cookies && response.cookies[name];
+  if (!Array.isArray(found) || found.length !== 1) throw Error();
+  const value = found[0].value;
+  if (typeof value !== 'string' || !/^[\x21-\x7e]{1,4096}$/.test(value) || /[;,]/.test(value)) throw Error();
+  return value;
+}
+
+function parseXml(text) {
+  const root = { kids: [], text: '' };
+  const stack = [root];
+  const tokens = /<!--[\s\S]*?-->|<(\/?)([^\s\/>]+)((?:\s+[^\s=\/>]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>|[^<>]+/y;
+  let rest = text.replace(/^<\?xml\s[^>]*\?>/, '');
+  let at = 0;
+  while (at < rest.length) {
+    tokens.lastIndex = at;
+    const match = tokens.exec(rest);
+    if (!match) throw Error();
+    at = tokens.lastIndex;
+    const token = match[0];
+    const top = stack[stack.length - 1];
+    if (token.startsWith('<!--')) continue;
+    if (token[0] !== '<') {
+      if (/\S/.test(token)) {
+        if (top === root) throw Error();
+        top.text += decodeEntities(token);
+      }
+      continue;
+    }
+    if (!xmlName.test(match[2])) throw Error();
+    if (match[1]) {
+      if (match[2] !== top.name || match[3] || match[4]) throw Error();
+      stack.pop();
+      continue;
+    }
+    const node = { name: match[2], attrs: new Map(), kids: [], text: '' };
+    const attrs = /([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+    let attr;
+    while ((attr = attrs.exec(match[3]))) {
+      if (!xmlName.test(attr[1]) || node.attrs.has(attr[1])) throw Error();
+      node.attrs.set(attr[1], decodeEntities(attr[2] === undefined ? attr[3] : attr[2]));
+    }
+    top.kids.push(node);
+    if (!match[4]) stack.push(node);
+  }
+  if (stack.length !== 1 || root.kids.length !== 1) throw Error();
+  return root;
+}
+
+function readXml(response, path, cache) {
+  if (!xmlPath.test(path)) throw Error();
+  if (!cache.has('xml')) cache.set('xml', parseXml(mediaOf(response, ['application/xml', 'text/xml'])));
+  const steps = path.slice(1).split('/');
+  const attribute = steps[steps.length - 1][0] === '@' ? steps.pop().slice(1) : null;
+  let node = cache.get('xml');
+  for (const step of steps) {
+    const next = node.kids.filter(kid => kid.name === step);
+    if (next.length !== 1) throw Error();
+    node = next[0];
+  }
+  if (attribute !== null) {
+    if (!node.attrs.has(attribute)) throw Error();
+    return publicValue(node.attrs.get(attribute));
+  }
+  if (node.kids.length) throw Error();
+  return publicValue(node.text);
+}
+
+function readHtml(response, name, cache) {
+  if (!cache.has('html')) {
+    const body = mediaOf(response, ['text/html']);
+    if (/<!--(?![\s\S]*?-->)/.test(body)) throw Error();
+    cache.set('html', body.replace(/<!--[\s\S]*?-->/g, ''));
+  }
+  const matches = [];
+  const tags = /<input\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
+  let tag;
+  while ((tag = tags.exec(cache.get('html')))) {
+    const attrs = new Map();
+    const pairs = /([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+    let pair;
+    while ((pair = pairs.exec(tag[1]))) {
+      const key = pair[1].toLowerCase();
+      if (attrs.has(key)) throw Error();
+      attrs.set(key, pair[2] === undefined ? pair[3] : pair[2]);
+    }
+    if (attrs.get('name') === name) matches.push(attrs);
+  }
+  if (matches.length !== 1 || !matches[0].has('value')) throw Error();
+  return publicValue(decodeEntities(matches[0].get('value')));
+}
+
 function readSelector(response, rule, source, cache) {
   if (!rule || typeof rule !== 'object' || Object.keys(rule).length !== 1) throw Error();
   const kind = Object.keys(rule)[0];
@@ -108,7 +226,10 @@ function readSelector(response, rule, source, cache) {
     if (!/^x-(?:[a-z][a-z0-9]{0,30}-){1,3}id$/.test(key)) throw Error();
     return readHeader(response.headers, key);
   }
+  if (kind === 'xml') return readXml(response, key, cache);
   if (!fieldName.test(key)) throw Error();
+  if (kind === 'cookie') return readCookie(response, key);
+  if (kind === 'html') return readHtml(response, key, cache);
   if (!cache.has(kind)) cache.set(kind, readFields(response, kind, source));
   const fields = cache.get(kind);
   if (!fields.has(key)) throw Error();

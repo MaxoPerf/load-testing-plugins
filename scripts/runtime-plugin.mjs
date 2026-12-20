@@ -70,6 +70,7 @@ if (feature === 'correlation') {
       assert.throws(()=>factory().extract({...response,body:input+(kind==='text'?'ID=x':'&ID=x')},selectors));
     }
     assert.equal(calls.length,7);
+    checkBodySelectors(factory, url, params, calls);
     for (const [body, key] of [['{"0":"not an array"}',0],['["bad"]','0'],['["bad"]',-1],['["bad"]',1]]) {
       assert.throws(() => factory().extract({url,body}, {item:[key]}));
     }
@@ -174,4 +175,58 @@ function checkRuntimeProtocol(source) {
     assert.ok(call.payload === calls[0].payload);
     assert.equal(call.hasAttempt, true);
   }
+}
+
+// Cookie, XML and HTML selectors: one match, byte-exact encoding on reuse, every
+// ambiguity or unknown construct rejected before a request can be built.
+function checkBodySelectors(factory, url, params, calls) {
+  const reuse = (response, selector) => {
+    const current = factory();
+    current.extract({url, ...response}, {order: selector});
+    current.request('GET', url, {ref: 'order'}, params);
+    return calls.at(-1)[1];
+  };
+  const reject = (response, selector) => {
+    const before = calls.length;
+    assert.throws(() => factory().extract({url, ...response}, {order: selector}), undefined, JSON.stringify([selector, String(response.body).slice(0, 48)]));
+    assert.equal(calls.length, before);
+  };
+  const xml = {headers: {'Content-Type': 'application/xml; charset=utf-8'}};
+  const html = {headers: {'Content-Type': 'text/html'}};
+  assert.equal(reuse({cookies: {sid: [{value: 'A%2B1'}]}}, {cookie: 'sid'}), url + '?ref=A%252B1');
+  for (const cookies of [{}, {sid: []}, {sid: [{value: 'a'}, {value: 'b'}]}, {sid: [{value: ''}]}, {sid: [{value: 'a;b'}]}, {other: [{value: 'a'}]}]) {
+    reject({cookies}, {cookie: 'sid'});
+  }
+  reject({}, {cookie: 'sid'});
+  reject({cookies: {sid: [{value: 'a'}]}}, {cookie: 'bad name'});
+  const doc = '<?xml version="1.0"?><!-- c --><o id="A&amp;1"><a><id>x &lt; y</id></a><n/></o>';
+  assert.equal(reuse({...xml, body: doc}, {xml: '/o/a/id'}), url + '?ref=x%20%3C%20y');
+  assert.equal(reuse({...xml, body: doc}, {xml: '/o/@id'}), url + '?ref=A%261');
+  assert.equal(reuse({headers: {'Content-Type': 'text/xml'}, body: doc}, {xml: '/o/a/id'}), url + '?ref=x%20%3C%20y');
+  for (const [body, path] of [
+    [doc, '/o/missing'], [doc, '/o/n'], [doc, '/o/a'], [doc, '/o/@none'], [doc, '//id'], [doc, '/o/a/id[1]'],
+    [doc, '/ns:o'], [doc, '/o/a/id/@x'], [doc, '/o/a/*'],
+    ['<o><i>1</i><i>2</i></o>', '/o/i'],
+    ['<!DOCTYPE o [<!ENTITY e "x">]><o><i>&e;</i></o>', '/o/i'],
+    ['<o><i><![CDATA[1]]></i></o>', '/o/i'],
+    ['<o xmlns:p="u"><p:i>1</p:i></o>', '/o/i'],
+    ['<o><i>1</o></i>', '/o/i'], ['<o><i>1</i>', '/o/i'], ['<o><i>1</i></o><p/>', '/o/i'],
+    ['<o a="1" a="2"><i>1</i></o>', '/o/@a'], ['<o><i>&#49;</i></o>', '/o/i'], ['<o><i>&bad;</i></o>', '/o/i'],
+    ['<o><i>1<j/></i></o>', '/o/i'], ['<o>x<i>1</i></o>', '/o'], ['x<o><i>1</i></o>', '/o/i'],
+    ['<o><i>' + 'a'.repeat(4097) + '</i></o>', '/o/i'],
+  ]) reject({...xml, body}, {xml: path});
+  reject({headers: {'Content-Type': 'text/plain'}, body: doc}, {xml: '/o/a/id'});
+  reject({...xml}, {xml: '/o/a/id'});
+  const page = '<form><input type="hidden" name="csrf" value="t&amp;1"><input name=\'other\' value="z"></form><!-- <input name="csrf" value="old"> -->';
+  assert.equal(reuse({...html, body: page}, {html: 'csrf'}), url + '?ref=t%261');
+  for (const body of [
+    page + '<INPUT NAME="csrf" VALUE="2">', '<input name="csrf">', '<input name="x" value="1">',
+    '<input name="csrf" value="1" value="2">', '<input name="csrf" value="">', '<!-- <input name="csrf" value="1">',
+    '<input name="csrf" value="&bad;">',
+  ]) reject({...html, body}, {html: 'csrf'});
+  reject({headers: {'Content-Type': 'text/plain'}, body: page}, {html: 'csrf'});
+  reject({...html, body: page}, {html: '1bad'});
+  // Unknown selector kinds and mixed or empty rules fail closed.
+  reject({...html, body: page}, {css: 'input'});
+  reject({...html, body: page}, {html: 'csrf', cookie: 'x'});
 }

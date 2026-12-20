@@ -101,6 +101,147 @@ def _body_fields(response, kind):
     return _fields(lines, encoded=False)
 
 
+_XML_NAME = r"[A-Za-z_][A-Za-z0-9_-]{0,63}"
+_XML_NAME_RE = re.compile(_XML_NAME)
+_XML_PATH = re.compile(r"(?:/" + _XML_NAME + r"){1,8}(?:/@" + _XML_NAME + r")?")
+_ENTITIES = {"amp": "&", "lt": "<", "gt": ">", "quot": '"', "apos": "'"}
+_XML_TOKEN = re.compile(
+    r"<!--.*?-->|<(/?)([^\s/>]+)((?:\s+[^\s=/>]+\s*=\s*(?:\"[^\"]*\"|'[^']*'))*)\s*(/?)>|[^<>]+",
+    re.DOTALL)
+_ATTR = re.compile(r"([^\s=]+)\s*=\s*(?:\"([^\"]*)\"|'([^']*)')")
+
+
+def _entities(raw):
+    if re.search(r"&(?![a-z]+;)", raw):
+        raise ValueError()
+
+    def one(match):
+        if match.group(1) not in _ENTITIES:
+            raise ValueError()
+        return _ENTITIES[match.group(1)]
+
+    return re.sub(r"&([a-z]+);", one, raw)
+
+
+def _public(value):
+    if not re.fullmatch(r"[\x20-\x7e]{1,4096}", value):
+        raise ValueError()
+    return value
+
+
+def _media(response, allowed):
+    if _single_header(response, "content-type").partition(";")[0].strip(" \t").lower() not in allowed:
+        raise ValueError()
+    raw = response.content
+    if not isinstance(raw, bytes) or not 1 <= len(raw) <= 32768:
+        raise ValueError()
+    return raw.decode("ascii")
+
+
+def _cookie(response, name):
+    if not _KEY.fullmatch(name):
+        raise ValueError()
+    raw = getattr(getattr(response, "raw", None), "headers", None)
+    if not hasattr(raw, "getlist"):
+        raise ValueError()
+    values = []
+    for line in raw.getlist("set-cookie"):
+        pair = line.partition(";")[0]
+        key, sep, value = pair.partition("=")
+        if sep and key.strip() == name:
+            values.append(value.strip())
+    if len(values) != 1 or not re.fullmatch(r"[\x21-\x7e]{1,4096}", values[0]) \
+            or re.search(r"[;,]", values[0]):
+        raise ValueError()
+    return values[0]
+
+
+def _parse_xml(text):
+    root = {"kids": [], "text": ""}
+    stack = [root]
+    text = re.sub(r"^<\?xml\s[^>]*\?>", "", text)
+    at = 0
+    while at < len(text):
+        match = _XML_TOKEN.match(text, at)
+        if not match:
+            raise ValueError()
+        at = match.end()
+        token = match.group(0)
+        top = stack[-1]
+        if token.startswith("<!--"):
+            continue
+        if token[0] != "<":
+            if token.strip():
+                if top is root:
+                    raise ValueError()
+                top["text"] += _entities(token)
+            continue
+        if not _XML_NAME_RE.fullmatch(match.group(2)):
+            raise ValueError()
+        if match.group(1):
+            if match.group(2) != top.get("name") or match.group(3) or match.group(4):
+                raise ValueError()
+            stack.pop()
+            continue
+        node = {"name": match.group(2), "attrs": {}, "kids": [], "text": ""}
+        for attr in _ATTR.finditer(match.group(3)):
+            value = attr.group(2) if attr.group(2) is not None else attr.group(3)
+            if not _XML_NAME_RE.fullmatch(attr.group(1)) or attr.group(1) in node["attrs"]:
+                raise ValueError()
+            node["attrs"][attr.group(1)] = _entities(value)
+        top["kids"].append(node)
+        if not match.group(4):
+            stack.append(node)
+    if len(stack) != 1 or len(root["kids"]) != 1:
+        raise ValueError()
+    return root
+
+
+def _xml(response, path, cache):
+    if not _XML_PATH.fullmatch(path):
+        raise ValueError()
+    if "xml" not in cache:
+        cache["xml"] = _parse_xml(_media(response, ("application/xml", "text/xml")))
+    steps = path[1:].split("/")
+    attribute = steps.pop()[1:] if steps[-1].startswith("@") else None
+    node = cache["xml"]
+    for step in steps:
+        found = [kid for kid in node["kids"] if kid["name"] == step]
+        if len(found) != 1:
+            raise ValueError()
+        node = found[0]
+    if attribute is not None:
+        if attribute not in node["attrs"]:
+            raise ValueError()
+        return _public(node["attrs"][attribute])
+    if node["kids"]:
+        raise ValueError()
+    return _public(node["text"])
+
+
+def _html(response, name, cache):
+    if not _KEY.fullmatch(name):
+        raise ValueError()
+    if "html" not in cache:
+        body = _media(response, ("text/html",))
+        if re.search(r"<!--(?!.*?-->)", body, re.DOTALL):
+            raise ValueError()
+        cache["html"] = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL)
+    matches = []
+    for tag in re.finditer(r"<input\b((?:[^>\"']|\"[^\"]*\"|'[^']*')*)>", cache["html"], re.IGNORECASE):
+        attrs = {}
+        for pair in re.finditer(r"([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:\"([^\"]*)\"|'([^']*)')", tag.group(1)):
+            key = pair.group(1).lower()
+            if key in attrs:
+                raise ValueError()
+            attrs[key] = pair.group(2) if pair.group(2) is not None else pair.group(3)
+        if attrs.get("name") == name:
+            matches.append(attrs)
+    if len(matches) != 1 or "value" not in matches[0]:
+        raise ValueError()
+    return _public(_entities(matches[0]["value"]))
+
+
 def _selector(response, rule, cache):
     if len(rule) != 1:
         raise ValueError()
@@ -113,6 +254,12 @@ def _selector(response, rule, cache):
         return cache[kind][name]
     if kind == "location":
         return _location(response, name)
+    if kind == "cookie":
+        return _cookie(response, name)
+    if kind == "xml":
+        return _xml(response, name, cache)
+    if kind == "html":
+        return _html(response, name, cache)
     if kind != "header" or not re.fullmatch(r"x-(?:[a-z][a-z0-9]{0,30}-){1,3}id", name):
         raise ValueError()
     return _single_header(response, name)
