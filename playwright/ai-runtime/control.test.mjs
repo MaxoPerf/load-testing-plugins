@@ -136,3 +136,19 @@ test('a late refusal after the visit deadline is reported as a timeout',async()=
   await assert.rejects(walker(frame)(wait,{observe:async(_n,send)=>(await send({observationId:'o',mode:'decide'})).value}),/RUNTIME_AI_TIMEOUT/);
   assert.equal(frames.at(-1).kind,'terminal');
 });
+
+test('a cancelled visit still sends its terminal receipt after the stop signal fired',async()=>{
+  const frames=[];
+  const stop=new AbortController();
+  const frame=async(kind,fields,signal)=>{
+    frames.push({kind,signal,...fields});
+    if(kind==='observation'){stop.abort();throw Error('RUNTIME_AI_CANCELLED');}
+    return {value:true};
+  };
+  const wait=[{kind:'waitFor',node:{id:'w',path:'x',maxAttempts:1,intervalMs:1},steps:[]}];
+  await assert.rejects(walker(frame,stop)(wait,{observe:async(_n,send)=>(await send({observationId:'o',mode:'decide'})).value}),/RUNTIME_AI_CANCELLED/);
+  const terminal=frames.at(-1);
+  assert.equal(terminal.kind,'terminal');
+  assert.equal(terminal.outcome,'cancelled');
+  assert.equal(terminal.signal.aborted,false);
+});

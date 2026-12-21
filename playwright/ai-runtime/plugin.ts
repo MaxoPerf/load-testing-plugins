@@ -99,7 +99,7 @@ async function runControls(rows,driver,{user=1,iteration=1}={}){
     let signal=parent,expiresAt=Infinity;
     let observationId=null,bodyCount=0,skippedSlots=kind==='while'?[row.bodySlot]:kind==='if'||kind==='switch'?node.children:[],saved,staleObservationId;
     let exhausted=false;
-    const finish=outcome=>frame('terminal',{visitId,observationId,outcome,bodyCount,skippedSlots,...(outcome==='operational_failure'&&{staleObservationId,...(exhausted&&{exhausted:true})})},limited(outcome==='passed'?signal:stop.signal,5000));
+    const finish=outcome=>frame('terminal',{visitId,observationId,outcome,bodyCount,skippedSlots,...(outcome==='operational_failure'&&{staleObservationId,...(exhausted&&{exhausted:true})})},limited(outcome==='passed'?signal:new AbortController().signal,5000));
     async function enterBody(){
       skippedSlots=[];
       const outer=scope.loop;
