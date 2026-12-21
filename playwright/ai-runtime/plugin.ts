@@ -338,6 +338,8 @@ try {
 }catch(error){
   // Playwright call logs may include target data. Surface bounded codes only.
   if(/^RUNTIME_AI_[A-Z_]+$/.test(error?.message))throw error;
+  // A fetch or signal that ran out of time is the deadline, not a failure of the reviewed page.
+  if(error?.name==='TimeoutError'||error?.name==='AbortError')throw Error(stop.signal.aborted?'RUNTIME_AI_CANCELLED':'RUNTIME_AI_TIMEOUT');
   throw Error('Playwright control failed. Check the reviewed page, action and runtime host.');
 }finally{await browser.close();}
 `;
