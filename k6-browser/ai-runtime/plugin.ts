@@ -129,7 +129,8 @@ export default async function(){
     if(row.kind==='decide')delete variables[row.node.destination];
     checkOrigin();const visitId=uuid();
     const bounded=['waitFor','while','until'].includes(row.kind);
-    const deadline=Math.min(outerDeadline,Date.now()+(bounded?row.node.timeoutMs:20000));
+    const budget=()=>Math.min(outerDeadline,Date.now()+(bounded?row.node.timeoutMs:20000));
+    let deadline=budget();
     let observationId=null,bodyCount=0,terminal=false,staleObservationId;
     let exhausted=false;
     let skippedSlots=row.kind==='if'?(row.hasElse?['then','else']:['then']):row.kind==='switch'?row.node.labels.map(label=>'cases.'+label):['while','until'].includes(row.kind)?[row.bodySlot]:[];
@@ -150,6 +151,8 @@ export default async function(){
     try{
      // A refused or lost visit-start still gets a failure receipt that lists every skipped slot.
      frame('visit-start',{visitId,nodeId:row.node.id,path:row.node.path,user,iteration,loop},outerDeadline);
+     // The host starts this visit's clock when it accepts visit-start, so the budget starts there too.
+     deadline=budget();
      let value;
      if(bounded){
       for(let attempt=1;attempt<=row.node.maxAttempts;attempt++){

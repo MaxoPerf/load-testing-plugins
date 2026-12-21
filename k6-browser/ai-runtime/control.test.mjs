@@ -9,10 +9,10 @@ const origin='https://shop.example';
 const steps=[{kind:'go',url:origin+'/'},{kind:'if',node:{id:'stock',path:'steps[1]'},hasElse:true,
   then:[{kind:'click',selector:'#buy'}],else:[{kind:'click',selector:'#wait'}]}];
 
-function harness({timeoutKind,changed=false,stale=false,mode,program=steps,replies=[false],failSelector,protocol='3',duplicateKind,lostTerminal=false,slowOrigin=false,slowTarget=false,afterClickUrl,detachedAfterClick=false,readinessFailure,refuseKind,jumpOnTerminal=false}={}) {
+function harness({startDelay=0,timeoutKind,changed=false,stale=false,mode,program=steps,replies=[false],failSelector,protocol='3',duplicateKind,lostTerminal=false,slowOrigin=false,slowTarget=false,afterClickUrl,detachedAfterClick=false,readinessFailure,refuseKind,jumpOnTerminal=false}={}) {
   const source=k6BrowserRuntimePlugin(program,origin,'function snapshot(){}',{user:2,iteration:3},mode);
   const answers=[...replies];let now=0,clicked=false,loading=false;
-  const effects=[],frames=[],counts=[];
+  const effects=[],frames=[],counts=[],timeouts=[];
   const page={
     mainFrame:()=>({url:()=>{if(slowOrigin&&frames.some(f=>f.kind==='visit-start'))now=100;return clicked&&afterClickUrl?afterClickUrl:origin+'/';}}),
     context:()=>({pages:()=>[page],close:async()=>{}}),
@@ -36,6 +36,8 @@ function harness({timeoutKind,changed=false,stale=false,mode,program=steps,repli
     assert.equal(options.headers.authorization,'Bearer token');
     assert.equal(options.tags.miniperf_internal,'runtime');
     const frame=JSON.parse(body);frames.push(frame);
+    timeouts.push([frame.kind,options.timeout]);
+    if(frame.kind==='visit-start')now+=startDelay;
     if(lostTerminal&&frame.kind==='terminal')throw Error('lost receipt');
     if(frame.kind===refuseKind)return {status:500,body:''};
     if(frame.kind===timeoutKind){now+=1e4;return {status:0,body:''};}
@@ -51,7 +53,7 @@ function harness({timeoutKind,changed=false,stale=false,mode,program=steps,repli
     Counter:class {add(value){counts.push(value)}},sleep:()=>{},
     execution:{test:{abort(reason){throw Error(reason);}}},
   });
-  return {source,runtime,effects,frames,counts};
+  return {source,runtime,effects,frames,counts,timeouts};
 }
 
 test('reviewed program selects only its false arm and sends host capture handles',async()=>{
@@ -233,4 +235,11 @@ test('a transport that gives up at the visit deadline reports a timeout, not a r
   const {runtime,frames}=harness({program,timeoutKind:'observation'});
   await assert.rejects(runtime.run(),/RUNTIME_AI_TIMEOUT/);
   assert.equal(frames.filter(f=>f.kind==='terminal').length,1);
+});
+
+test("a visit's budget starts when the host accepts visit-start",async()=>{
+  const program=[{kind:'go',url:origin+'/'},{kind:'waitFor',node:{id:'wait',path:'steps[1]',maxAttempts:1,timeoutMs:1000,intervalMs:1},steps:[]}];
+  const {runtime,timeouts}=harness({program,replies:[true],startDelay:600});
+  await runtime.run();
+  assert.equal(timeouts.find(([kind])=>kind==='observation')[1],'1000ms');
 });
