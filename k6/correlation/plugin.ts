@@ -114,7 +114,7 @@ function decodeEntities(raw) {
 }
 
 function publicValue(value) {
-  if (typeof value !== 'string' || !/^[\x20-\x7e]{1,4096}$/.test(value)) throw Error();
+  if (typeof value !== 'string' || !value.length || value.length > 4096 || !/^[\x20-\x7e]+$/.test(value)) throw Error();
   return value;
 }
 
@@ -129,7 +129,7 @@ function readCookie(response, name) {
   const found = response.cookies && response.cookies[name];
   if (!Array.isArray(found) || found.length !== 1) throw Error();
   const value = found[0].value;
-  if (typeof value !== 'string' || !/^[\x21-\x7e]{1,4096}$/.test(value) || /[;,]/.test(value)) throw Error();
+  if (typeof value !== 'string' || !value.length || value.length > 4096 || !/^[\x21-\x7e]+$/.test(value) || /[;,]/.test(value)) throw Error();
   return value;
 }
 

@@ -79,6 +79,8 @@ if (feature === 'correlation') {
   }
   // k6's JavaScript engine rejects some RegExp flags at load time, which aborts every script that imports the module.
   if (engine === 'k6') assert.doesNotMatch(source, /\/[dgimsu]*y[dgimsuy]*(?=[;,).\s])/, 'sticky regular expression');
+  // k6 compiles regular expressions with RE2 when its engine cannot, and RE2 rejects repeat counts above 1000.
+  if (engine === 'k6') assert.doesNotMatch(source, /\{(?:\d+,)?\d{4,}\}/, 'regular expression repeat count above 1000');
   assert.ok(source.length > 200);
   assert.doesNotMatch(source, /MINIPERF_RUNTIME|\/evaluate/);
   assert.match(source, engine === 'locust' ? /def extract\(response, specs, variables\)/ : /[Cc]orrelation/);
