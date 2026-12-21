@@ -2,6 +2,7 @@
 export function locustCorrelationPlugin():string {
   return String.raw`import json
 import re
+import time
 from urllib.parse import unquote_plus, urlsplit
 
 from locust.exception import RescheduleTask
@@ -265,11 +266,24 @@ def _selector(response, rule, cache):
     return _single_header(response, name)
 
 
-def extract(response, specs, variables):
-    """Call inside catch_response=True. Commit all values together or end the task."""
+_UNTIL = "-until"  # not a valid variable name, so it never collides with one
+
+
+def extract(response, specs, variables, ttl=None):
+    """Call inside catch_response=True. Commit all values together or end the task.
+
+    ttl maps a spec name to milliseconds. An expired value is never sent.
+    """
     try:
         if not specs:
             raise ValueError()
+        if ttl is None:
+            ttl = {}
+        if not isinstance(ttl, dict) or any(
+                name not in specs or type(ms) is not int or not 1 <= ms <= 3600000
+                for name, ms in ttl.items()):
+            raise ValueError()
+        now = time.monotonic()
         if any(isinstance(rule, list) for rule in specs.values()):
             raw = response.content
             if not isinstance(raw, bytes) or len(raw) > 32768:
@@ -297,6 +311,11 @@ def extract(response, specs, variables):
                 value = value[key]
             pending[name] = _value(value)
         variables.update(pending)
+        until = variables.setdefault(_UNTIL, {})
+        for name in pending:
+            until.pop(name, None)
+            if name in ttl:
+                until[name] = now + ttl[name] / 1000
     except Exception:
         variables.clear()
         response.failure("MiniPerf extraction failed")
@@ -306,6 +325,10 @@ def extract(response, specs, variables):
 def query(mapping, variables):
     """Return raw strings for HttpUser's params argument. Never interpolate a URL."""
     try:
+        now = time.monotonic()
+        until = variables.get(_UNTIL, {})
+        if any(until.get(name, now) < now for name in mapping.values()):
+            raise ValueError()
         return {key: _value(variables[name]) for key, name in mapping.items()}
     except Exception:
         raise RuntimeError("MiniPerf query binding failed") from None

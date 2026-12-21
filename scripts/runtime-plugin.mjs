@@ -15,7 +15,7 @@ if (feature === 'correlation') {
     const factory = runInNewContext(source.replace(/^import .*;$/gm, '').replace('export function', 'function')
       + '\ncreateCorrelation', {
       http: { request: (...args) => calls.push(args) },
-      exec: { test: { options: {} } }, check: () => false,
+      exec: { test: { options: {} } }, check: () => false, Date: { now: () => globalThis.__clock ?? 0 },
       fail: () => { throw Error('Rejected request'); },
     });
     const values = factory();
@@ -71,6 +71,7 @@ if (feature === 'correlation') {
     }
     assert.equal(calls.length,7);
     checkBodySelectors(factory, url, params, calls);
+    checkExpiry(factory, url, params, calls);
     for (const [body, key] of [['{"0":"not an array"}',0],['["bad"]','0'],['["bad"]',-1],['["bad"]',1]]) {
       assert.throws(() => factory().extract({url,body}, {item:[key]}));
     }
@@ -229,4 +230,38 @@ function checkBodySelectors(factory, url, params, calls) {
   // Unknown selector kinds and mixed or empty rules fail closed.
   reject({...html, body: page}, {css: 'input'});
   reject({...html, body: page}, {html: 'csrf', setCookie: 'x'});
+}
+
+// A value with a ttl is sent until its deadline and never after it. Users never share bindings.
+function checkExpiry(factory, url, params, calls) {
+  const clock = value => { globalThis.__clock = value; };
+  const header = {'X-Order-Id': 'A1'};
+  const rule = {order: {header: 'x-order-id'}};
+  clock(1000);
+  const current = factory();
+  current.extract({url, headers: header}, rule, {order: 500});
+  clock(1500);
+  current.request('GET', url, {ref: 'order'}, params);
+  assert.equal(calls.at(-1)[1], url + '?ref=A1');
+  assert.equal(current.is('order', 'A1'), true);
+  const sent = calls.length;
+  clock(1501);
+  assert.equal(current.is('order', 'A1'), false);
+  assert.throws(() => current.request('GET', url, {ref: 'order'}, params));
+  assert.equal(calls.length, sent);
+  // Without a ttl a value lives for the iteration.
+  clock(0);
+  const plain = factory();
+  plain.extract({url, headers: header}, rule);
+  clock(3600000 * 5);
+  plain.request('GET', url, {ref: 'order'}, params);
+  assert.equal(calls.length, sent + 1);
+  clock(0);
+  for (const ttl of [{order: 0}, {order: -1}, {order: 1.5}, {order: '5'}, {order: 3600001}, {other: 5}, [], null]) {
+    assert.throws(() => factory().extract({url, headers: header}, rule, ttl));
+  }
+  // Four users with different values never read each other's binding.
+  const users = [1, 2, 3, 4].map(n => { const user = factory(); user.extract({url, headers: {'X-Order-Id': 'U' + n}}, rule, {order: 100}); return user; });
+  users.forEach((user, i) => { user.request('GET', url, {ref: 'order'}, params); assert.equal(calls.at(-1)[1], url + '?ref=U' + (i + 1)); });
+  delete globalThis.__clock;
 }

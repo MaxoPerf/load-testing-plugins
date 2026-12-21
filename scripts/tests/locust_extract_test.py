@@ -107,5 +107,38 @@ class Selectors(unittest.TestCase):
         self.assertEqual(quote("a b+"), "a%20b%2B")
 
 
+class Expiry(unittest.TestCase):
+    def test_ttl_and_isolation(self):
+        clock = [100.0]
+        plugin.time.monotonic = lambda: clock[0]
+        response = Response("<o><i>a</i></o>", "text/xml")
+        variables = {}
+        plugin.extract(response, {"v": {"xml": "/o/i"}}, variables, {"v": 500})
+        clock[0] = 100.5
+        self.assertEqual(plugin.query({"ref": "v"}, variables), {"ref": "a"})
+        clock[0] = 100.501
+        with self.assertRaises(RuntimeError):
+            plugin.query({"ref": "v"}, variables)
+        # Without a ttl the value lives for the iteration.
+        plain = {}
+        plugin.extract(response, {"v": {"xml": "/o/i"}}, plain)
+        clock[0] = 99999
+        self.assertEqual(plugin.query({"ref": "v"}, plain), {"ref": "a"})
+        # A refresh replaces the deadline.
+        plugin.extract(Response("<o><i>b</i></o>", "text/xml"), {"w": {"xml": "/o/i"}}, variables, {"w": 100})
+        self.assertEqual(plugin.query({"ref": "w"}, variables), {"ref": "b"})
+        for ttl in ({"v": 0}, {"v": -1}, {"v": 1.5}, {"v": "5"}, {"v": 3600001}, {"other": 5}, [], True):
+            fresh = {}
+            with self.assertRaises(RescheduleTask):
+                plugin.extract(Response("<o><i>a</i></o>", "text/xml"), {"v": {"xml": "/o/i"}}, fresh, ttl)
+            self.assertEqual(fresh, {})
+        # Four users, four dicts: no cross-user value.
+        users = [{} for _ in range(4)]
+        for n, user in enumerate(users):
+            plugin.extract(Response("<o><i>u%d</i></o>" % n, "text/xml"), {"v": {"xml": "/o/i"}}, user, {"v": 100})
+        for n, user in enumerate(users):
+            self.assertEqual(plugin.query({"ref": "v"}, user), {"ref": "u%d" % n})
+
+
 if __name__ == "__main__":
     unittest.main()

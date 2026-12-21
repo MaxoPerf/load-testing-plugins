@@ -241,8 +241,20 @@ export function createCorrelation() {
   if (settings.httpDebug || settings.hosts) exec.test.abort('Unsafe k6 correlation settings');
   const values = new Map();
 
-  function extract(response, rules) {
+  // ttl maps a rule name to milliseconds. An expired value is never sent.
+  function deadlines(rules, ttl) {
+    if (ttl === undefined) return {};
+    if (!ttl || typeof ttl !== 'object' || Array.isArray(ttl)) throw Error();
+    for (const [name, ms] of Object.entries(ttl)) {
+      if (!Object.prototype.hasOwnProperty.call(rules, name) || !Number.isInteger(ms) || ms < 1 || ms > 3600000) throw Error();
+    }
+    return ttl;
+  }
+
+  function extract(response, rules, ttl) {
     try {
+      const limits = deadlines(rules, ttl);
+      const now = Date.now();
       const source = origin(response.url);
       let data;
       if (Object.values(rules).some(Array.isArray)) {
@@ -254,7 +266,7 @@ export function createCorrelation() {
       for (const [name, path] of Object.entries(rules)) {
         if (values.has(name)) throw Error();
         if (!Array.isArray(path)) {
-          pending.set(name, { source, encoded: encodeURIComponent(readSelector(response, path, source, cache)) });
+          pending.set(name, { source, encoded: encodeURIComponent(readSelector(response, path, source, cache)), until: limits[name] ? now + limits[name] : 0 });
           continue;
         }
         if (!path.length || path.length > 16) throw Error();
@@ -268,7 +280,7 @@ export function createCorrelation() {
           value = value[key];
         }
         if (!fits(value, 4096)) throw Error();
-        pending.set(name, { source, encoded: encodeURIComponent(value) });
+        pending.set(name, { source, encoded: encodeURIComponent(value), until: limits[name] ? now + limits[name] : 0 });
       }
       if (!pending.size) throw Error();
       pending.forEach((value, name) => values.set(name, value));
@@ -285,7 +297,7 @@ export function createCorrelation() {
         const target = origin(url);
         const pairs = Object.entries(query).map(([key, name]) => {
           const value = values.get(name);
-          if (!value || target !== value.source) throw Error();
+          if (!value || target !== value.source || (value.until && Date.now() > value.until)) throw Error();
           return encodeURIComponent(key) + '=' + value.encoded;
         });
         if (!pairs.length) throw Error();
@@ -310,7 +322,7 @@ export function createCorrelation() {
   // True when the extracted value equals the literal. An unbound name never matches.
   function is(name, expected) {
     const value = values.get(name);
-    return !!value && value.encoded === encodeURIComponent(expected);
+    return !!value && !(value.until && Date.now() > value.until) && value.encoded === encodeURIComponent(expected);
   }
 
   return { extract, request, bind, is };
