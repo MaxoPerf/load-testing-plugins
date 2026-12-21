@@ -235,9 +235,15 @@ try {
     else{unexpected=true;created.close().catch(()=>{});}
   });
   await context.route('**/*',route=>{
-    if(route.request().isNavigationRequest()&&!tabs.includes(route.request().frame().page())){
-      unexpected=true;
-      return route.abort();
+    const request=route.request();
+    if(request.isNavigationRequest()){
+      let owned=false;
+      // A popup's first request is issued before its frame exists, so frame() throws: not one of our tabs.
+      try{owned=tabs.includes(request.frame().page());}catch{}
+      if(!owned){
+        unexpected=true;
+        return route.abort();
+      }
     }
     return route.continue();
   });

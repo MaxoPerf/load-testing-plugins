@@ -152,3 +152,21 @@ test('a cancelled visit still sends its terminal receipt after the stop signal f
   assert.equal(terminal.outcome,'cancelled');
   assert.equal(terminal.signal.aborted,false);
 });
+
+test('a popup navigation request issued before its frame exists is aborted and flags the target as changed',async()=>{
+  const script=playwrightRuntimePlugin(steps,options);
+  const start=script.indexOf("await context.route('**/*',"),end=script.indexOf('\n  });',start)+6;
+  const AsyncFunction=Object.getPrototypeOf(async()=>{}).constructor;
+  const install=new AsyncFunction('context','tabs',`let unexpected=false;${script.slice(start,end)}return ()=>unexpected;`);
+  const run=async frame=>{
+    let handler;const seen=[];
+    const flag=await install({route:async(_glob,fn)=>{handler=fn;}},['tab']);
+    const route={request:()=>({isNavigationRequest:()=>true,frame}),abort:async()=>seen.push('abort'),continue:async()=>seen.push('continue')};
+    await handler(route);
+    return {seen,unexpected:flag()};
+  };
+  const unavailable=()=>{throw Error('Frame for this navigation request is not available, because the request was issued before the frame is created.');};
+  assert.deepEqual(await run(unavailable),{seen:['abort'],unexpected:true});
+  assert.deepEqual(await run(()=>({page:()=>'popup'})),{seen:['abort'],unexpected:true});
+  assert.deepEqual(await run(()=>({page:()=>'tab'})),{seen:['continue'],unexpected:false});
+});
