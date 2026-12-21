@@ -220,27 +220,86 @@ def _xml(response, path, cache):
     return _public(node["text"])
 
 
+def _strip_comments(body):
+    # Linear scans only: a hostile body must never trigger regex backtracking.
+    out = []
+    at = 0
+    while True:
+        start = body.find("<!--", at)
+        if start < 0:
+            return "".join(out) + body[at:]
+        stop = body.find("-->", start + 4)
+        if stop < 0:
+            raise ValueError()
+        out.append(body[at:start])
+        at = stop + 3
+
+
+_NAME_CHAR = re.compile(r"[A-Za-z0-9_:.-]")
+_PAIR = re.compile(r"\s*([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:\"([^\"]*)\"|'([^']*)')")
+_WORD = re.compile(r"\s*\S*")
+
+
+def _input_tags(html):
+    lower = html.lower()
+    tags = []
+    at = 0
+    while True:
+        at = lower.find("<input", at)
+        if at < 0:
+            return tags
+        i = at + 6
+        if i < len(html) and _NAME_CHAR.match(html[i]):
+            at = i
+            continue
+        end = -1
+        while i < len(html):
+            char = html[i]
+            if char == ">":
+                end = i
+                break
+            if char in "\"'":
+                i = html.find(char, i + 1)
+                if i < 0:
+                    raise ValueError()
+            i += 1
+        if end < 0 or end - at > 4096:
+            raise ValueError()
+        tags.append(html[at + 6:end])
+        at = end
+
+
+def _input_attributes(text):
+    attrs = {}
+    at = 0
+    while at < len(text):
+        match = _PAIR.match(text, at)
+        if match:
+            key = match.group(1).lower()
+            if key in attrs:
+                raise ValueError()
+            attrs[key] = match.group(2) if match.group(2) is not None else match.group(3)
+            at = match.end()
+        else:
+            at += max(1, _WORD.match(text, at).end() - at)
+    return attrs
+
+
 def _html(response, name, cache):
     if not _KEY.fullmatch(name):
         raise ValueError()
     if "html" not in cache:
-        body = _media(response, ("text/html",))
-        if re.search(r"<!--(?!.*?-->)", body, re.DOTALL):
-            raise ValueError()
-        cache["html"] = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL)
-    matches = []
-    for tag in re.finditer(r"<input\b((?:[^>\"']|\"[^\"]*\"|'[^']*')*)>", cache["html"], re.IGNORECASE):
-        attrs = {}
-        for pair in re.finditer(r"([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:\"([^\"]*)\"|'([^']*)')", tag.group(1)):
-            key = pair.group(1).lower()
-            if key in attrs:
-                raise ValueError()
-            attrs[key] = pair.group(2) if pair.group(2) is not None else pair.group(3)
-        if attrs.get("name") == name:
-            matches.append(attrs)
+        cache["html"] = _input_tags(_strip_comments(_media(response, ("text/html",))))
+    matches = [attrs for attrs in map(_input_attributes, cache["html"]) if attrs.get("name") == name]
     if len(matches) != 1 or "value" not in matches[0]:
         raise ValueError()
     return _public(_entities(matches[0]["value"]))
+
+
+def is_value(variables, name, expected):
+    """True when the bound value equals the literal and has not expired. An unbound name never matches."""
+    until = variables.get(_UNTIL, {}).get(name)
+    return name in variables and (until is None or until >= time.monotonic()) and variables[name] == expected
 
 
 def _selector(response, rule, cache):

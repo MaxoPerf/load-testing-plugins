@@ -72,6 +72,7 @@ if (feature === 'correlation') {
     assert.equal(calls.length,7);
     checkBodySelectors(factory, url, params, calls);
     checkExpiry(factory, url, params, calls);
+    checkHostileHtml(factory, url);
     for (const [body, key] of [['{"0":"not an array"}',0],['["bad"]','0'],['["bad"]',-1],['["bad"]',1]]) {
       assert.throws(() => factory().extract({url,body}, {item:[key]}));
     }
@@ -264,4 +265,17 @@ function checkExpiry(factory, url, params, calls) {
   const users = [1, 2, 3, 4].map(n => { const user = factory(); user.extract({url, headers: {'X-Order-Id': 'U' + n}}, rule, {order: 100}); return user; });
   users.forEach((user, i) => { user.request('GET', url, {ref: 'order'}, params); assert.equal(calls.at(-1)[1], url + '?ref=U' + (i + 1)); });
   delete globalThis.__clock;
+}
+
+// Hostile 32 KiB bodies must be rejected or read in linear time, never backtrack.
+function checkHostileHtml(factory, url) {
+  const html = {'Content-Type': 'text/html'};
+  const bodies = ['<input "'.repeat(4096), '<input '.repeat(4096), '<input ' + 'a'.repeat(32000), '<!--'.repeat(8192),
+    '<input a=b '.repeat(2900), '<input name="x" ' + 'a '.repeat(15000), '<input ' + 'a-'.repeat(15000)];
+  for (const body of bodies) {
+    const started = process.hrtime.bigint();
+    assert.throws(() => factory().extract({url, headers: html, body: body.slice(0, 32768)}, {order: {html: 'x'}}));
+    const ms = Number(process.hrtime.bigint() - started) / 1e6;
+    assert.ok(ms < 100, 'hostile html took ' + ms + ' ms: ' + body.slice(0, 20));
+  }
 }

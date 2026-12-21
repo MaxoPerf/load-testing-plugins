@@ -137,7 +137,7 @@ their plugins implement the same rules.
     extract:
       session: {setCookie: sid}         # one Set-Cookie named sid
       order: {xml: /orders/order/@id}   # one element or attribute
-      token: {html: csrf}               # one <input name="csrf" value="...">
+      form: {html: formRef}             # one <input name="formRef" value="...">
 ```
 
 - `setCookie`: exactly one `Set-Cookie` with that name. Visible ASCII value of

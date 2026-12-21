@@ -140,5 +140,27 @@ class Expiry(unittest.TestCase):
             self.assertEqual(plugin.query({"ref": "v"}, user), {"ref": "u%d" % n})
 
 
+class Hostile(unittest.TestCase):
+    def test_linear_time(self):
+        import time
+        bodies = ['<input "' * 4096, '<input ' * 4096, '<input ' + 'a' * 32000, '<!--' * 8192,
+                  '<input a=b ' * 2900, '<input name="x" ' + 'a ' * 15000, '<input ' + 'a-' * 15000]
+        for body in bodies:
+            started = time.perf_counter()
+            Selectors().rejects(Response(body[:32768], "text/html"), {"html": "x"})
+            self.assertLess((time.perf_counter() - started) * 1000, 100, body[:20])
+
+    def test_when_respects_ttl(self):
+        clock = [10.0]
+        plugin.time.monotonic = lambda: clock[0]
+        variables = {}
+        plugin.extract(Response("<o><i>a</i></o>", "text/xml"), {"v": {"xml": "/o/i"}}, variables, {"v": 1000})
+        self.assertTrue(plugin.is_value(variables, "v", "a"))
+        self.assertFalse(plugin.is_value(variables, "v", "b"))
+        self.assertFalse(plugin.is_value(variables, "missing", "a"))
+        clock[0] = 11.001
+        self.assertFalse(plugin.is_value(variables, "v", "a"))
+
+
 if __name__ == "__main__":
     unittest.main()

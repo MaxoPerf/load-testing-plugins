@@ -193,26 +193,68 @@ function readXml(response, path, cache) {
   return publicValue(node.text);
 }
 
-function readHtml(response, name, cache) {
-  if (!cache.has('html')) {
-    const body = mediaOf(response, ['text/html']);
-    if (/<!--(?![\s\S]*?-->)/.test(body)) throw Error();
-    cache.set('html', body.replace(/<!--[\s\S]*?-->/g, ''));
+// Linear scans only: a hostile body must never trigger regex backtracking.
+function stripComments(body) {
+  let out = '';
+  let at = 0;
+  for (;;) {
+    const open = body.indexOf('<!--', at);
+    if (open < 0) return out + body.slice(at);
+    const close = body.indexOf('-->', open + 4);
+    if (close < 0) throw Error();
+    out += body.slice(at, open);
+    at = close + 3;
   }
-  const matches = [];
-  const tags = /<input\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
-  let tag;
-  while ((tag = tags.exec(cache.get('html')))) {
-    const attrs = new Map();
-    const pairs = /([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
-    let pair;
-    while ((pair = pairs.exec(tag[1]))) {
-      const key = pair[1].toLowerCase();
-      if (attrs.has(key)) throw Error();
-      attrs.set(key, pair[2] === undefined ? pair[3] : pair[2]);
+}
+
+function inputTags(html) {
+  const lower = html.toLowerCase();
+  const tags = [];
+  let at = 0;
+  while ((at = lower.indexOf('<input', at)) >= 0) {
+    let i = at + 6;
+    if (i < html.length && /[A-Za-z0-9_:.-]/.test(html[i])) { at = i; continue; }
+    let end = -1;
+    for (; i < html.length; i++) {
+      const c = html[i];
+      if (c === '>') { end = i; break; }
+      if (c === '"' || c === "'") {
+        i = html.indexOf(c, i + 1);
+        if (i < 0) throw Error();
+      }
     }
-    if (attrs.get('name') === name) matches.push(attrs);
+    if (end < 0 || end - at > 4096) throw Error();
+    tags.push(html.slice(at + 6, end));
+    at = end;
   }
+  return tags;
+}
+
+function inputAttributes(text) {
+  const attrs = new Map();
+  const pair = /\s*([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/y;
+  let at = 0;
+  while (at < text.length) {
+    pair.lastIndex = at;
+    const match = pair.exec(text);
+    if (match) {
+      const key = match[1].toLowerCase();
+      if (attrs.has(key)) throw Error();
+      attrs.set(key, match[2] === undefined ? match[3] : match[2]);
+      at = pair.lastIndex;
+    } else {
+      // Skip one whitespace-delimited word.
+      const word = /\s*\S*/y;
+      word.lastIndex = at;
+      at = at + Math.max(1, word.exec(text)[0].length);
+    }
+  }
+  return attrs;
+}
+
+function readHtml(response, name, cache) {
+  if (!cache.has('html')) cache.set('html', inputTags(stripComments(mediaOf(response, ['text/html']))));
+  const matches = cache.get('html').map(inputAttributes).filter(attrs => attrs.get('name') === name);
   if (matches.length !== 1 || !matches[0].has('value')) throw Error();
   return publicValue(decodeEntities(matches[0].get('value')));
 }
