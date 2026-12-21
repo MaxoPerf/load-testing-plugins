@@ -2,6 +2,13 @@ import {randomBytes} from 'node:crypto';
 import {runInNewContext} from 'node:vm';
 import assert from 'node:assert/strict';
 import {writeFileSync} from 'node:fs';
+
+// RE2 (which k6 falls back to) rejects a repeat count above 1000.
+function repeatAbove1000(text) {
+  for (const [, low, high] of text.matchAll(/\{(\d+)(?:,(\d*))?\}/g)) if (+low > 1000 || +high > 1000) return true;
+  return false;
+}
+
 const [mode, engine, file, , feature] = process.argv.slice(2);
 const mod = await import('../' + engine + '/' + feature + '/plugin.ts');
 let source;
@@ -127,7 +134,12 @@ assert variables == {}
   // k6's JavaScript engine rejects some RegExp flags at load time, which aborts every script that imports the module.
   if (engine === 'k6') assert.doesNotMatch(source, /\/[dgimsu]*y[dgimsuy]*(?=[;,).\s])/, 'sticky regular expression');
   // k6 compiles regular expressions with RE2 when its engine cannot, and RE2 rejects repeat counts above 1000.
-  if (engine === 'k6') assert.doesNotMatch(source, /\{(?:\d+,)?\d{4,}\}/, 'regular expression repeat count above 1000');
+  if (engine === 'k6') {
+    // The guard itself must catch every spelling of an oversized repeat: {n}, {n,}, {n,m}.
+    for (const bad of ['/a{1001}/', '/a{1001,}/', '/a{2,5000}/', '/a{1001,2000}/']) assert.ok(repeatAbove1000(bad), bad);
+    for (const good of ['/a{1000}/', '/a{0,1000}/', '/a{1000,}/', '/a{4,}/', '/a{3}/', '{ 5000 }']) assert.ok(!repeatAbove1000(good), good);
+    assert.ok(!repeatAbove1000(source), 'regular expression repeat count above 1000');
+  }
   assert.ok(source.length > 200);
   assert.doesNotMatch(source, /MINIPERF_RUNTIME|\/evaluate/);
   assert.match(source, engine === 'locust' ? /def extract\(response, specs, variables(?:, ttl=None)?\)/ : /[Cc]orrelation/);
