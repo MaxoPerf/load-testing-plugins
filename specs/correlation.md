@@ -123,3 +123,34 @@ Use exact public identifier names. At most 128 pairs fit in a 32 KiB ASCII
 body. Values must be 1–4096 printable ASCII characters after decoding.
 An invalid pair, duplicate key ignoring case or ambiguous content type
 stops dependent requests. Never send secrets in query strings.
+
+## Read cookies, XML and HTML inputs
+
+Three more public selectors read the response that produced the value.
+They are available on k6 and Locust. JMeter and Gatling reject them until
+their plugins implement the same rules.
+
+```yaml
+- request:
+    url: https://shop.example/login
+    status: 200
+    extract:
+      session: {setCookie: sid}         # one Set-Cookie named sid
+      order: {xml: /orders/order/@id}   # one element or attribute
+      form: {html: formRef}             # one <input name="formRef" value="...">
+```
+
+- `setCookie`: exactly one `Set-Cookie` with that name. Visible ASCII value of
+  1-4096 characters without `;` or `,`. The cookie jar is not read or changed.
+- `xml`: an absolute path of 1-8 unprefixed element names, optionally ending
+  in `/@attribute`. The document must be `application/xml` or `text/xml`, at
+  most 32 KiB, a single root. Every step must match exactly one element. The
+  value is a leaf element's text or an attribute. DOCTYPE, entities other than
+  `&amp; &lt; &gt; &quot; &apos;`, CDATA, processing instructions, prefixed
+  names, duplicate attributes and mixed content stop the iteration.
+- `html`: the `value` of the one `<input>` whose `name` matches. The response
+  must be `text/html` and at most 32 KiB. Comments are ignored. A missing,
+  duplicate or valueless input stops the iteration.
+
+Values are 1-4096 printable ASCII characters after decoding. Everything
+else fails closed.

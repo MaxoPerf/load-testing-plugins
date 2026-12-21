@@ -15,7 +15,7 @@ if (feature === 'correlation') {
     const factory = runInNewContext(source.replace(/^import .*;$/gm, '').replace('export function', 'function')
       + '\ncreateCorrelation', {
       http: { request: (...args) => calls.push(args) },
-      exec: { test: { options: {} } }, check: () => false,
+      exec: { test: { options: {} } }, check: () => false, Date: { now: () => globalThis.__clock ?? 0 },
       fail: () => { throw Error('Rejected request'); },
     });
     const values = factory();
@@ -70,6 +70,9 @@ if (feature === 'correlation') {
       assert.throws(()=>factory().extract({...response,body:input+(kind==='text'?'ID=x':'&ID=x')},selectors));
     }
     assert.equal(calls.length,7);
+    checkBodySelectors(factory, url, params, calls);
+    checkExpiry(factory, url, params, calls);
+    checkHostileHtml(factory, url);
     for (const [body, key] of [['{"0":"not an array"}',0],['["bad"]','0'],['["bad"]',-1],['["bad"]',1]]) {
       assert.throws(() => factory().extract({url,body}, {item:[key]}));
     }
@@ -121,9 +124,13 @@ assert variables == {}
     assert.ok(source.indexOf("vars.remove(previous)") >= 0 && source.indexOf("vars.remove(previous)") < source.indexOf('getAssertionResults()'));
     assert.doesNotMatch(source, /if \(!names\.add\(key\)\)/);
   }
+  // k6's JavaScript engine rejects some RegExp flags at load time, which aborts every script that imports the module.
+  if (engine === 'k6') assert.doesNotMatch(source, /\/[dgimsu]*y[dgimsuy]*(?=[;,).\s])/, 'sticky regular expression');
+  // k6 compiles regular expressions with RE2 when its engine cannot, and RE2 rejects repeat counts above 1000.
+  if (engine === 'k6') assert.doesNotMatch(source, /\{(?:\d+,)?\d{4,}\}/, 'regular expression repeat count above 1000');
   assert.ok(source.length > 200);
   assert.doesNotMatch(source, /MINIPERF_RUNTIME|\/evaluate/);
-  assert.match(source, engine === 'locust' ? /def extract\(response, specs, variables\)/ : /[Cc]orrelation/);
+  assert.match(source, engine === 'locust' ? /def extract\(response, specs, variables(?:, ttl=None)?\)/ : /[Cc]orrelation/);
 } else {
   const generate = mod[engine + 'RuntimePlugin'];
   for (const ids of [[], [''], ['bad name'], ['a', 'a'], ['x'.repeat(129)], [1]]) {
@@ -220,5 +227,106 @@ function checkRuntimeProtocol(source) {
     assert.ok(call.url === endpoint+'/v2/evaluate');
     assert.ok(call.payload === calls[0].payload);
     assert.equal(call.hasAttempt, true);
+  }
+}
+
+// Cookie, XML and HTML selectors: one match, byte-exact encoding on reuse, every
+// ambiguity or unknown construct rejected before a request can be built.
+function checkBodySelectors(factory, url, params, calls) {
+  const reuse = (response, selector) => {
+    const current = factory();
+    current.extract({url, ...response}, {order: selector});
+    current.request('GET', url, {ref: 'order'}, params);
+    return calls.at(-1)[1];
+  };
+  const reject = (response, selector) => {
+    const before = calls.length;
+    assert.throws(() => factory().extract({url, ...response}, {order: selector}), undefined, JSON.stringify([selector, String(response.body).slice(0, 48)]));
+    assert.equal(calls.length, before);
+  };
+  const xml = {headers: {'Content-Type': 'application/xml; charset=utf-8'}};
+  const html = {headers: {'Content-Type': 'text/html'}};
+  assert.equal(reuse({cookies: {sid: [{value: 'A%2B1'}]}}, {setCookie: 'sid'}), url + '?ref=A%252B1');
+  for (const cookies of [{}, {sid: []}, {sid: [{value: 'a'}, {value: 'b'}]}, {sid: [{value: ''}]}, {sid: [{value: 'a;b'}]}, {other: [{value: 'a'}]}]) {
+    reject({cookies}, {setCookie: 'sid'});
+  }
+  reject({}, {setCookie: 'sid'});
+  reject({cookies: {sid: [{value: 'a'}]}}, {setCookie: 'bad name'});
+  const doc = '<?xml version="1.0"?><!-- c --><o id="A&amp;1"><a><id>x &lt; y</id></a><n/></o>';
+  assert.equal(reuse({...xml, body: doc}, {xml: '/o/a/id'}), url + '?ref=x%20%3C%20y');
+  assert.equal(reuse({...xml, body: doc}, {xml: '/o/@id'}), url + '?ref=A%261');
+  assert.equal(reuse({headers: {'Content-Type': 'text/xml'}, body: doc}, {xml: '/o/a/id'}), url + '?ref=x%20%3C%20y');
+  for (const [body, path] of [
+    [doc, '/o/missing'], [doc, '/o/n'], [doc, '/o/a'], [doc, '/o/@none'], [doc, '//id'], [doc, '/o/a/id[1]'],
+    [doc, '/ns:o'], [doc, '/o/a/id/@x'], [doc, '/o/a/*'],
+    ['<o><i>1</i><i>2</i></o>', '/o/i'],
+    ['<!DOCTYPE o [<!ENTITY e "x">]><o><i>&e;</i></o>', '/o/i'],
+    ['<o><i><![CDATA[1]]></i></o>', '/o/i'],
+    ['<o xmlns:p="u"><p:i>1</p:i></o>', '/o/i'],
+    ['<o><i>1</o></i>', '/o/i'], ['<o><i>1</i>', '/o/i'], ['<o><i>1</i></o><p/>', '/o/i'],
+    ['<o a="1" a="2"><i>1</i></o>', '/o/@a'], ['<o><i>&#49;</i></o>', '/o/i'], ['<o><i>&bad;</i></o>', '/o/i'],
+    ['<o><i>1<j/></i></o>', '/o/i'], ['<o>x<i>1</i></o>', '/o'], ['x<o><i>1</i></o>', '/o/i'],
+    ['<o><i>' + 'a'.repeat(4097) + '</i></o>', '/o/i'],
+  ]) reject({...xml, body}, {xml: path});
+  reject({headers: {'Content-Type': 'text/plain'}, body: doc}, {xml: '/o/a/id'});
+  reject({...xml}, {xml: '/o/a/id'});
+  const page = '<form><input type="hidden" name="csrf" value="t&amp;1"><input name=\'other\' value="z"></form><!-- <input name="csrf" value="old"> -->';
+  assert.equal(reuse({...html, body: page}, {html: 'csrf'}), url + '?ref=t%261');
+  for (const body of [
+    page + '<INPUT NAME="csrf" VALUE="2">', '<input name="csrf">', '<input name="x" value="1">',
+    '<input name="csrf" value="1" value="2">', '<input name="csrf" value="">', '<!-- <input name="csrf" value="1">',
+    '<input name="csrf" value="&bad;">',
+  ]) reject({...html, body}, {html: 'csrf'});
+  reject({headers: {'Content-Type': 'text/plain'}, body: page}, {html: 'csrf'});
+  reject({...html, body: page}, {html: '1bad'});
+  // Unknown selector kinds and mixed or empty rules fail closed.
+  reject({...html, body: page}, {css: 'input'});
+  reject({...html, body: page}, {html: 'csrf', setCookie: 'x'});
+}
+
+// A value with a ttl is sent until its deadline and never after it. Users never share bindings.
+function checkExpiry(factory, url, params, calls) {
+  const clock = value => { globalThis.__clock = value; };
+  const header = {'X-Order-Id': 'A1'};
+  const rule = {order: {header: 'x-order-id'}};
+  clock(1000);
+  const current = factory();
+  current.extract({url, headers: header}, rule, {order: 500});
+  clock(1500);
+  current.request('GET', url, {ref: 'order'}, params);
+  assert.equal(calls.at(-1)[1], url + '?ref=A1');
+  assert.equal(current.is('order', 'A1'), true);
+  const sent = calls.length;
+  clock(1501);
+  assert.equal(current.is('order', 'A1'), false);
+  assert.throws(() => current.request('GET', url, {ref: 'order'}, params));
+  assert.equal(calls.length, sent);
+  // Without a ttl a value lives for the iteration.
+  clock(0);
+  const plain = factory();
+  plain.extract({url, headers: header}, rule);
+  clock(3600000 * 5);
+  plain.request('GET', url, {ref: 'order'}, params);
+  assert.equal(calls.length, sent + 1);
+  clock(0);
+  for (const ttl of [{order: 0}, {order: -1}, {order: 1.5}, {order: '5'}, {order: 3600001}, {other: 5}, [], null]) {
+    assert.throws(() => factory().extract({url, headers: header}, rule, ttl));
+  }
+  // Four users with different values never read each other's binding.
+  const users = [1, 2, 3, 4].map(n => { const user = factory(); user.extract({url, headers: {'X-Order-Id': 'U' + n}}, rule, {order: 100}); return user; });
+  users.forEach((user, i) => { user.request('GET', url, {ref: 'order'}, params); assert.equal(calls.at(-1)[1], url + '?ref=U' + (i + 1)); });
+  delete globalThis.__clock;
+}
+
+// Hostile 32 KiB bodies must be rejected or read in linear time, never backtrack.
+function checkHostileHtml(factory, url) {
+  const html = {'Content-Type': 'text/html'};
+  const bodies = ['<input "'.repeat(4096), '<input '.repeat(4096), '<input ' + 'a'.repeat(32000), '<!--'.repeat(8192),
+    '<input a=b '.repeat(2900), '<input name="x" ' + 'a '.repeat(15000), '<input ' + 'a-'.repeat(15000)];
+  for (const body of bodies) {
+    const started = process.hrtime.bigint();
+    assert.throws(() => factory().extract({url, headers: html, body: body.slice(0, 32768)}, {order: {html: 'x'}}));
+    const ms = Number(process.hrtime.bigint() - started) / 1e6;
+    assert.ok(ms < 100, 'hostile html took ' + ms + ' ms: ' + body.slice(0, 20));
   }
 }

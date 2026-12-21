@@ -79,6 +79,13 @@ for engine in k6 jmeter locust gatling; do
   done
 done
 
+# Locust cookie, XML and HTML selectors: generate the module and run it against a stubbed locust.
+mkdir -p "$tmp/locust-plugin"
+(cd "$scripts/.." && node --disable-warning=ExperimentalWarning -e \
+  "import('./locust/correlation/plugin.ts').then(m=>require('fs').writeFileSync(process.argv[1],m.locustCorrelationPlugin()))" \
+  "$tmp/locust-plugin/miniperf_correlation.py")
+python3 -I "$scripts/tests/locust_extract_test.py" "$tmp/locust-plugin" >"$tmp/log" 2>&1 || die "locust extractors"
+
 # check-public.sh
 c="$tmp/public"
 mkdir -p "$c/scripts" "$c/locust/live-control" "$c/k6"
