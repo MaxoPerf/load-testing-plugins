@@ -136,7 +136,7 @@ function readCookie(response, name) {
 function parseXml(text) {
   const root = { kids: [], text: '' };
   const stack = [root];
-  const pieces = /<!--[\s\S]*?-->|<(\/?)([^\s\/>]+)((?:\s+[^\s=\/>]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>|[^<>]+/y;
+  const pieces = /<!--[\s\S]*?-->|<(\/?)([^\s\/>]+)((?:\s+[^\s=\/>]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>|[^<>]+/g;
   let rest = text.replace(/^<\?xml\s[^>]*\?>/, '');
   let at = 0;
   while (at < rest.length) {
@@ -232,22 +232,33 @@ function inputTags(html) {
 
 function inputAttributes(text) {
   const attrs = new Map();
-  const pair = /\s*([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/y;
+  const nameStart = /[A-Za-z_:]/;
+  const nameChar = /[A-Za-z0-9_:.-]/;
+  const space = /\s/;
   let at = 0;
+  const skip = () => { while (at < text.length && space.test(text[at])) at++; };
   while (at < text.length) {
-    pair.lastIndex = at;
-    const match = pair.exec(text);
-    if (match) {
-      const key = match[1].toLowerCase();
-      if (attrs.has(key)) throw Error();
-      attrs.set(key, match[2] === undefined ? match[3] : match[2]);
-      at = pair.lastIndex;
-    } else {
-      // Skip one whitespace-delimited word.
-      const word = /\s*\S*/y;
-      word.lastIndex = at;
-      at = at + Math.max(1, word.exec(text)[0].length);
+    skip();
+    const start = at;
+    if (!nameStart.test(text[at] || ' ')) {
+      // Not an attribute name: skip the rest of this word.
+      while (at < text.length && !space.test(text[at])) at++;
+      if (at === start) at++;
+      continue;
     }
+    while (at < text.length && nameChar.test(text[at])) at++;
+    const key = text.slice(start, at).toLowerCase();
+    skip();
+    if (text[at] !== '=') continue;
+    at++;
+    skip();
+    const quote = text[at];
+    if (quote !== '"' && quote !== "'") continue;
+    const close = text.indexOf(quote, at + 1);
+    if (close < 0) continue;
+    if (attrs.has(key)) throw Error();
+    attrs.set(key, text.slice(at + 1, close));
+    at = close + 1;
   }
   return attrs;
 }

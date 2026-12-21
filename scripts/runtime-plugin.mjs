@@ -77,6 +77,8 @@ if (feature === 'correlation') {
       assert.throws(() => factory().extract({url,body}, {item:[key]}));
     }
   }
+  // k6's JavaScript engine rejects some RegExp flags at load time, which aborts every script that imports the module.
+  if (engine === 'k6') assert.doesNotMatch(source, /\/[dgimsu]*y[dgimsuy]*(?=[;,).\s])/, 'sticky regular expression');
   assert.ok(source.length > 200);
   assert.doesNotMatch(source, /MINIPERF_RUNTIME|\/evaluate/);
   assert.match(source, engine === 'locust' ? /def extract\(response, specs, variables\)/ : /[Cc]orrelation/);
