@@ -17,7 +17,7 @@ function harness({timeoutKind,changed=false,stale=false,mode,program=steps,repli
     mainFrame:()=>({url:()=>{if(slowOrigin&&frames.some(f=>f.kind==='visit-start'))now=100;return clicked&&afterClickUrl?afterClickUrl:origin+'/';}}),
     context:()=>({pages:()=>[page],close:async()=>{}}),
     goto:async url=>effects.push(url),
-    locator:selector=>({click:async options=>{if(slowTarget){assert.equal(options.timeout,10);throw Error('action timed out');}if(selector===failSelector)throw Error('fixture action failed');assert.equal(loading,false);clicked=true;effects.push(selector);
+    locator:selector=>({click:async options=>{if(slowTarget){assert.equal(options.timeout,10);now=10;throw Error('action timed out');}if(selector===failSelector)throw Error('fixture action failed');assert.equal(loading,false);clicked=true;effects.push(selector);
       if(detachedAfterClick){loading=true;setImmediate(()=>{loading=false;});}}}),
     evaluate:async fn=>{
       const code=String(fn);
@@ -154,7 +154,7 @@ test('failed switch retains unselected cases',async()=>{
 
 test('late target is bounded by the remaining deadline',async()=>{
  const program=[{kind:'until',node:{id:'loop',path:'steps[0]',maxAttempts:1,timeoutMs:10,intervalMs:1},bodySlot:'steps',steps:[{kind:'click',selector:'#work'}]}];
- const {runtime,effects}=harness({program,slowTarget:true});await assert.rejects(runtime.run());assert.deepEqual(effects,[]);
+ const {runtime,effects}=harness({program,slowTarget:true});await assert.rejects(runtime.run(),/RUNTIME_AI_TIMEOUT/);assert.deepEqual(effects,[]);
 });
 test('duplicate acknowledgement fields abort before entering a visit',async()=>{
  const {runtime,effects,frames}=harness({duplicateKind:'handshake'});await assert.rejects(runtime.run());assert.deepEqual(effects,[]);assert.equal(frames.length,1);

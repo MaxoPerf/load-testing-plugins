@@ -79,7 +79,9 @@ export default async function(){
     navigation.addEventListener('navigatesuccess',stay,options);
     window[key]=state;
    },key);
-   await page.locator(selector).click({timeout:remaining()});
+   // A click that waited out the visit deadline never dispatched, so it is a timeout, not a control failure.
+   try{await page.locator(selector).click({timeout:remaining()});}
+   catch(error){if(Date.now()>=deadline-20)throw Error('RUNTIME_AI_TIMEOUT');throw error;}
    // A click can stay on this document or replace it. Only inspect readiness
    // while Chrome swaps execution contexts; never dispatch input a second time.
    while(remaining()>0){
