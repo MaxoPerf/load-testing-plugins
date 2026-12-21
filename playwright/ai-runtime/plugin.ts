@@ -26,7 +26,7 @@ async function readJson(stream){
   }
   return parseStrictJson(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));
 }
-const secrets=await readJson(createReadStream('',{fd:3,signal:AbortSignal.any([stop.signal,AbortSignal.timeout(20000)])}));
+const secrets=await readJson(createReadStream('',{fd:3,signal:limited(stop.signal,20000)}));
 if(!Array.isArray(secrets)||!secrets.every(value=>typeof value==='string'))throw Error('Invalid secret input');
 
 async function frame(kind,fields,signal=stop.signal){
@@ -40,7 +40,7 @@ async function frame(kind,fields,signal=stop.signal){
   if(Buffer.byteLength(body)>2*1024*1024)throw Error('Runtime frame too large');
   const response=await fetch(endpoint,{method:'POST',redirect:'error',body,
     headers:{'content-type':'application/json',authorization:'Bearer '+token},
-    signal:AbortSignal.any([signal,AbortSignal.timeout(20000)])});
+    signal:limited(signal,20000)});
   if(response.status!==200||!response.body){
     await response.body?.cancel();
     throw Error('Runtime host rejected '+kind);
@@ -99,7 +99,7 @@ async function runControls(rows,driver,{user=1,iteration=1}={}){
     let signal=parent,expiresAt=Infinity;
     let observationId=null,bodyCount=0,skippedSlots=kind==='while'?[row.bodySlot]:kind==='if'||kind==='switch'?node.children:[],saved,staleObservationId;
     let exhausted=false;
-    const finish=outcome=>frame('terminal',{visitId,observationId,outcome,bodyCount,skippedSlots,...(outcome==='operational_failure'&&{staleObservationId,...(exhausted&&{exhausted:true})})},outcome==='passed'?AbortSignal.any([signal,AbortSignal.timeout(5000)]):AbortSignal.timeout(5000));
+    const finish=outcome=>frame('terminal',{visitId,observationId,outcome,bodyCount,skippedSlots,...(outcome==='operational_failure'&&{staleObservationId,...(exhausted&&{exhausted:true})})},limited(outcome==='passed'?signal:stop.signal,5000));
     async function enterBody(){
       skippedSlots=[];
       const outer=scope.loop;
@@ -140,7 +140,12 @@ async function runControls(rows,driver,{user=1,iteration=1}={}){
     try{
       // A refused or lost visit-start still gets a failure receipt that lists every skipped slot.
       await frame('visit-start',{visitId,nodeId:node.id,path:node.path,user,iteration,loop},parent);
-      if(node.timeoutMs){signal=AbortSignal.any([parent,AbortSignal.timeout(node.timeoutMs)]);expiresAt=Date.now()+node.timeoutMs;}
+      if(node.timeoutMs){
+        // Keep the timer's controller reachable; a weakly held timeout signal may never fire.
+        const limit=new AbortController();
+        setTimeout(()=>limit.abort(new DOMException('The operation was aborted due to timeout','TimeoutError')),node.timeoutMs).unref();
+        signal=AbortSignal.any([parent,limit.signal]);expiresAt=Date.now()+node.timeoutMs;
+      }
       if(node.destination)assign(scope,node.destination,undefined);
       const max=node.maxAttempts??1;
       for(let attempt=1;attempt<=max;attempt++){
@@ -179,6 +184,12 @@ async function runControls(rows,driver,{user=1,iteration=1}={}){
     if(node.destination)assign(scope,node.destination,saved);
   }
   await walk(rows,[],stop.signal);
+}
+// AbortSignal.timeout is held weakly, and Node 22 can collect it before it fires. Keep the timer's own controller alive instead.
+function limited(parent,ms){
+  const limit=new AbortController();
+  setTimeout(()=>limit.abort(new DOMException('The operation was aborted due to timeout','TimeoutError')),ms).unref();
+  return AbortSignal.any([parent,limit.signal]);
 }
 `;
 }
@@ -269,7 +280,7 @@ try {
   }
   const driver={
     action(row,scope,signal){
-      const actionSignal=row.kind==='scriptEval'?AbortSignal.any([signal,AbortSignal.timeout(15000)]):signal;
+      const actionSignal=row.kind==='scriptEval'?limited(signal,15000):signal;
       return guarded(actionSignal,async()=>{
         if(row.kind!=='go'||page.url()!=='about:blank')checkPage();
         switch(row.kind){
@@ -340,7 +351,7 @@ try {
   if(/^RUNTIME_AI_[A-Z_]+$/.test(error?.message))throw error;
   // A fetch or signal that ran out of time is the deadline, not a failure of the reviewed page.
   if(error?.name==='TimeoutError'||error?.name==='AbortError')throw Error(stop.signal.aborted?'RUNTIME_AI_CANCELLED':'RUNTIME_AI_TIMEOUT');
-  throw Error('Playwright control failed. Check the reviewed page, action and runtime host.');
+  throw Error('Playwright control failed ('+(/^[A-Za-z]{1,40}$/.test(error?.name)?error.name:'Error')+'). Check the reviewed page, action and runtime host.');
 }finally{await browser.close();}
 `;
 }
