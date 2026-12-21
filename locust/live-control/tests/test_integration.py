@@ -299,7 +299,8 @@ def test_resume_while_the_pause_is_still_draining(tmp_path, mode):
         assert run.live_users() == 2  # still draining
         revision = request(run.port, "PATCH", {"paused": False})["revision"]
         applied(run, revision, seconds=20, applied=True, paused=False, userCount=2)
-        assert run.live_users() == 2, run.text()
+        # the master reports worker users on a heartbeat, so the count settles after the resume applies
+        wait_for(lambda: run.live_users() == 2, 10, "2 users after the resume")
         holds(run, 2, 6)
 
 
