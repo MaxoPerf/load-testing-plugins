@@ -128,3 +128,11 @@ test('the worker requires explicit protocol 3 before contacting the host',()=>{
   const source=nodeControlPlugin();
   assert.ok(source.indexOf("protocol!=='3'")>=0&&source.indexOf("protocol!=='3'")<source.indexOf("await frame('handshake'"));
 });
+
+test('a late refusal after the visit deadline is reported as a timeout',async()=>{
+  const frames=[];
+  const frame=async(kind,fields)=>{frames.push({kind,...fields});if(kind==='observation'){throw Error('Runtime host rejected observation');}return {value:true};};
+  const wait=[{kind:'waitFor',node:{id:'w',path:'x',timeoutMs:10,maxAttempts:1,intervalMs:1},steps:[]}];
+  await assert.rejects(walker(frame)(wait,{observe:async(_n,send)=>(await send({observationId:'o',mode:'decide'})).value}),/RUNTIME_AI_TIMEOUT/);
+  assert.equal(frames.at(-1).kind,'terminal');
+});

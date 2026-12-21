@@ -95,7 +95,8 @@ async function runControls(rows,driver,{user=1,iteration=1}={}){
 
   async function visit(row,loop,parent){
     const {node,kind}=row,visitId=randomUUID();
-    const signal=node.timeoutMs?AbortSignal.any([parent,AbortSignal.timeout(node.timeoutMs)]):parent;
+    // The host starts this visit's clock when it accepts visit-start, so the budget starts there too.
+    let signal=parent,expiresAt=Infinity;
     let observationId=null,bodyCount=0,skippedSlots=kind==='while'?[row.bodySlot]:kind==='if'||kind==='switch'?node.children:[],saved,staleObservationId;
     let exhausted=false;
     const finish=outcome=>frame('terminal',{visitId,observationId,outcome,bodyCount,skippedSlots,...(outcome==='operational_failure'&&{staleObservationId,...(exhausted&&{exhausted:true})})},outcome==='passed'?AbortSignal.any([signal,AbortSignal.timeout(5000)]):AbortSignal.timeout(5000));
@@ -139,6 +140,7 @@ async function runControls(rows,driver,{user=1,iteration=1}={}){
     try{
       // A refused or lost visit-start still gets a failure receipt that lists every skipped slot.
       await frame('visit-start',{visitId,nodeId:node.id,path:node.path,user,iteration,loop},parent);
+      if(node.timeoutMs){signal=AbortSignal.any([parent,AbortSignal.timeout(node.timeoutMs)]);expiresAt=Date.now()+node.timeoutMs;}
       if(node.destination)assign(scope,node.destination,undefined);
       const max=node.maxAttempts??1;
       for(let attempt=1;attempt<=max;attempt++){
@@ -169,7 +171,8 @@ async function runControls(rows,driver,{user=1,iteration=1}={}){
       // A passed receipt that left this worker is never followed by a second terminal.
       if(!closing||error.unsent)await finish(stop.signal.aborted?'cancelled':'operational_failure');
       if(stop.signal.aborted)throw Error('RUNTIME_AI_CANCELLED');
-      if(signal.aborted)throw Error('RUNTIME_AI_TIMEOUT');
+      // A host that already expired this visit refuses late frames; that is the deadline, not a control failure.
+      if(signal.aborted||(!/^RUNTIME_AI_[A-Z_]+$/.test(error?.message)&&Date.now()>=expiresAt-20))throw Error('RUNTIME_AI_TIMEOUT');
       throw error;
     }
     signal.throwIfAborted();
