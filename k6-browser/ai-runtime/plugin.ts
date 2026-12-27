@@ -45,6 +45,8 @@ function frame(kind,fields,deadline=Infinity){
 }
 export default async function(){
  controlCompleted.add(0);
+ const code=error=>typeof error?.message==='string'&&/^RUNTIME_AI_[A-Z_]+$/.test(error.message)?error.message:'RUNTIME_AI_BROWSER_FAILED';
+ const frameCodes=['RUNTIME_AI_BROWSER_FAILED','RUNTIME_AI_PAGE_SNAPSHOT_FAILED','RUNTIME_AI_MASK_OVERLAY_FAILED','RUNTIME_AI_SCREENSHOT_FAILED'];
  try {
  frame('handshake',{capability:'aiControlV1'});
  const page=await browser.newPage({viewport:{width:800,height:600}});
@@ -183,7 +185,7 @@ export default async function(){
      if(row.kind==='decide')variables[row.node.destination]=value;
     }catch(error){
      if(!terminal){
-      terminal=true;frame('terminal',{visitId,observationId,staleObservationId,outcome:'operational_failure',bodyCount,skippedSlots,...(exhausted&&{exhausted:true})});
+      terminal=true;frame('terminal',{visitId,observationId,staleObservationId,outcome:'operational_failure',bodyCount,skippedSlots,...(exhausted&&{exhausted:true}),...(frameCodes.includes(code(error))&&{reasonCode:code(error)})});
      }
      throw error;
     }
@@ -193,8 +195,7 @@ export default async function(){
  }finally{await page.context().close();}
  controlCompleted.add(1);
  } catch(error) {
-  const reason=typeof error?.message==='string' && /^RUNTIME_AI_[A-Z_]+$/.test(error.message)?error.message:'RUNTIME_AI_BROWSER_FAILED';
-  execution.test.abort(reason);
+  execution.test.abort(code(error));
  }
 }
 `;

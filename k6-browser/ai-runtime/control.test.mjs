@@ -76,6 +76,8 @@ test('stale decision emits failure without dispatching a branch',async()=>{
   assert.deepEqual(effects,[origin+'/']);
   assert.deepEqual(frames.map(frame=>frame.kind),['handshake','visit-start','observation','terminal']);
   assert.equal(frames.at(-1).outcome,'operational_failure');
+  // Only a failure of the browser itself is named in the receipt.
+  assert.equal(Object.hasOwn(frames.at(-1),'reasonCode'),false);
   assert.deepEqual(counts,[0]);
 });
 
@@ -107,6 +109,7 @@ test('a failed entered body is counted and never reported as a skip',async()=>{
   await assert.rejects(runtime.run(),/RUNTIME_AI_BROWSER_FAILED/);
   const terminal=frames.at(-1);
   assert.equal(terminal.outcome,'operational_failure');
+  assert.equal(terminal.reasonCode,'RUNTIME_AI_BROWSER_FAILED');
   assert.equal(terminal.bodyCount,1);
   assert.deepEqual(terminal.skippedSlots,[]);
 });
